@@ -1,0 +1,21 @@
+# Secrets
+credentials/
+config/env_variable.sh
+.env
+*.json.key
+
+# Data (large / licensed)
+data/
+output/
+input/
+
+# Generated
+logs/
+.venv/
+__pycache__/
+*.pyc
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/

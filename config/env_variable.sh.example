@@ -1,0 +1,17 @@
+# Template: copy to config/env_variable.sh, fill in real values, then: source config/env_variable.sh
+# config/env_variable.sh is git-ignored. Never commit real credentials.
+
+# --- GCP ---
+export GCP_PROJECT_ID="$(gcloud config get-value project 2>/dev/null)"
+export GCP_REGION="europe-west1"
+export GCP_ZONE="europe-west1-b"
+export GCS_RAW_BUCKET="${GCP_PROJECT_ID}-raw-glamira"
+export GCP_SERVICE_ACCOUNT_KEY="$PWD/credentials/<key-file>.json"
+export INVOKER_SA="<service-account-name>@${GCP_PROJECT_ID}.iam.gserviceaccount.com"
+
+# --- MongoDB (on the VM) ---
+# Avoid @ : / ? # in the password, or URL-encode them.
+export MONGO_USER="<user>"
+export MONGO_PASSWORD="<password>"
+export MONGO_URI="mongodb://${MONGO_USER}:${MONGO_PASSWORD}@localhost:27017"
+export MONGO_DB="glamira"
