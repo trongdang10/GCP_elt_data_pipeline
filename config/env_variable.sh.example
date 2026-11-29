@@ -6,7 +6,7 @@ export GCP_PROJECT_ID="$(gcloud config get-value project 2>/dev/null)"
 export GCP_REGION="europe-west1"
 export GCP_ZONE="europe-west1-b"
 export GCS_RAW_BUCKET="${GCP_PROJECT_ID}-raw-glamira"
-export GCP_SERVICE_ACCOUNT_KEY="$PWD/credentials/<key-file>.json"
+export PIPELINE_SA="<pipeline-sa-name>@${GCP_PROJECT_ID}.iam.gserviceaccount.com"
 export INVOKER_SA="<service-account-name>@${GCP_PROJECT_ID}.iam.gserviceaccount.com"
 
 # --- MongoDB (on the VM) ---

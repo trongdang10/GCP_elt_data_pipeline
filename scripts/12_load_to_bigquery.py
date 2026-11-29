@@ -151,7 +151,8 @@ def build_load_job_config(
 
     job_config = bigquery.LoadJobConfig(
         source_format=source_format,
-        write_disposition=getattr(bigquery.WriteDisposition, args.write_disposition),
+        write_disposition=getattr(
+            bigquery.WriteDisposition, args.write_disposition),
         autodetect=args.autodetect,
     )
 
@@ -189,11 +190,8 @@ def main() -> None:
             raise FileNotFoundError(f"Schema file not found: {schema_path}")
         schema = load_schema_from_json(schema_path)
 
-    # Build a BigQuery client using service account key + project from settings
-    client = bigquery.Client.from_service_account_json(
-        str(settings.service_account_key),
-        project=settings.gcp_project_id,
-    )
+    # Build a BigQuery client using Application Default Credentials (ADC)
+    client = bigquery.Client(project=settings.gcp_project_id)
 
     # Normalize table_id to fully-qualified form: project.dataset.table
     raw_table_id = args.table_id

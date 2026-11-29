@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
 """
-Sanity-check config/settings.py against environment variables and key files.
-Run with: poetry run python scripts/validate_settings.py
+Sanity-check config/settings.py against environment variables and
+Application Default Credentials (ADC).
+Run with: poetry run python scripts/1_validate_settings.py
 """
 
+from config.settings import settings
+from google.auth.exceptions import DefaultCredentialsError
+import google.auth
 from pathlib import Path
 import sys
 
@@ -11,13 +15,16 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 
-from config.settings import settings
-
-def check_file(path: Path, label: str) -> None:
-    if not path.exists():
-        raise FileNotFoundError(f"{label} does not exist: {path}")
-    if not path.is_file():
-        raise FileNotFoundError(f"{label} is not a file: {path}")
+def check_adc() -> None:
+    try:
+        creds, adc_project = google.auth.default()
+    except DefaultCredentialsError as exc:
+        raise SystemExit(
+            "No Application Default Credentials found. "
+            "Run: gcloud auth application-default login"
+        ) from exc
+    print(
+        f"  ADC:          OK ({type(creds).__name__}, adc_project={adc_project})")
 
 
 def main() -> None:
@@ -25,12 +32,11 @@ def main() -> None:
     print(f"  GCP project:  {settings.gcp_project_id}")
     print(f"  Region/Zone:  {settings.gcp_region} / {settings.gcp_zone}")
     print(f"  Raw bucket:   {settings.gcs_raw_bucket}")
-    print(f"  Mongo URI:    {settings.mongo_uri}")
+    print(f"  Pipeline SA:  {settings.pipeline_sa or '(not set)'}")
     print(f"  Mongo DB:     {settings.mongo_db}")
 
-    check_file(settings.service_account_key, "Service-account key")
-
-    print("All required environment variables and files are present.")
+    check_adc()
+    print("All required environment variables and credentials are present.")
 
 
 if __name__ == "__main__":

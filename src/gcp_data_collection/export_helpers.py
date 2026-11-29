@@ -143,7 +143,8 @@ def write_batches_to_jsonl(
         filename = f"{base_name}_{file_idx:04d}.jsonl"
         path = local_export_dir / filename
 
-        logger.info("Writing JSONL batch file: %s (%d records)", path, record_count)
+        logger.info("Writing JSONL batch file: %s (%d records)",
+                    path, record_count)
 
         with path.open("w", encoding="utf-8") as f:
             for doc in batch:
@@ -157,11 +158,9 @@ def write_batches_to_jsonl(
 
 def get_gcs_client() -> storage.Client:
     """
-    Create and return a GCS client using the configured service account key.
+    Create and return a GCS client using Application Default Credentials (ADC).
     """
-    return storage.Client.from_service_account_json(
-        str(settings.service_account_key)
-    )
+    return storage.Client(project=settings.gcp_project_id)
 
 
 def upload_file_to_gcs(
@@ -185,7 +184,8 @@ def upload_file_to_gcs(
     blob_name = f"{bucket_prefix}/{local_path.name}"
     blob = bucket.blob(blob_name)
 
-    logger.info("Uploading %s to gs://%s/%s", local_path, settings.gcs_raw_bucket, blob_name)
+    logger.info("Uploading %s to gs://%s/%s", local_path,
+                settings.gcs_raw_bucket, blob_name)
 
     try:
         blob.upload_from_filename(str(local_path))
@@ -229,7 +229,8 @@ def export_mongo_collection_to_gcs(
         raise
 
     try:
-        batches = stream_collection_batches(coll, batch_size=batch_size, max_docs=max_docs)
+        batches = stream_collection_batches(
+            coll, batch_size=batch_size, max_docs=max_docs)
         batch_files = write_batches_to_jsonl(
             batches=batches,
             local_export_dir=local_export_dir,
@@ -237,7 +238,8 @@ def export_mongo_collection_to_gcs(
             logger=logger,
         )
     except PyMongoError as exc:
-        logger.error("Error while streaming/serializing MongoDB collection %s: %s", collection_name, exc)
+        logger.error(
+            "Error while streaming/serializing MongoDB collection %s: %s", collection_name, exc)
         raise
 
     total_records = sum(count for _, count in batch_files)
@@ -251,9 +253,11 @@ def export_mongo_collection_to_gcs(
     # Upload all JSONL files to GCS
     for path, count in batch_files:
         try:
-            upload_file_to_gcs(local_path=path, bucket_prefix=bucket_prefix, logger=logger)
+            upload_file_to_gcs(
+                local_path=path, bucket_prefix=bucket_prefix, logger=logger)
         except GoogleAPIError:
-            logger.error("Skipping file after upload failure: %s (records: %d)", path, count)
+            logger.error(
+                "Skipping file after upload failure: %s (records: %d)", path, count)
             # Depending on requirements you may choose to continue or re-raise.
             continue
 
@@ -287,7 +291,8 @@ def export_local_output_dir_to_gcs(
         blob_name = f"{bucket_prefix}/{path.name}"
         blob = bucket.blob(blob_name)
 
-        logger.info("Uploading local file %s to gs://%s/%s", path, settings.gcs_raw_bucket, blob_name)
+        logger.info("Uploading local file %s to gs://%s/%s",
+                    path, settings.gcs_raw_bucket, blob_name)
 
         try:
             blob.upload_from_filename(str(path))

@@ -5,11 +5,10 @@ from __future__ import annotations
 
 import logging
 import time
-import json
 from pathlib import Path
 from typing import Optional
 
-from google.oauth2 import service_account
+import google.auth
 from googleapiclient import discovery
 from googleapiclient.errors import HttpError
 
@@ -20,18 +19,17 @@ logger = logging.getLogger(__name__)
 _SCOPES = ["https://www.googleapis.com/auth/cloud-platform"]
 
 
-# Helper to extract service account email from the JSON key file
 def service_account_email() -> str:
-    data = json.loads(Path(settings.service_account_key).read_text())
-    return data["client_email"]
+    """Service account attached to the VM: the pipeline's identity when running on the VM."""
+    if not settings.pipeline_sa:
+        raise RuntimeError(
+            "PIPELINE_SA is not set - run: source config/env_variable.sh")
+    return settings.pipeline_sa
 
 
 def _compute_client():
-    """Build a Compute Engine client using the service-account JSON."""
-    creds = service_account.Credentials.from_service_account_file(
-        str(settings.service_account_key),
-        scopes=_SCOPES,
-    )
+    """Build a Compute Engine client using Application Default Credentials (ADC)."""
+    creds, _ = google.auth.default(scopes=_SCOPES)
     return discovery.build("compute", "v1", credentials=creds, cache_discovery=False)
 
 
@@ -93,7 +91,8 @@ def create_vm(
     tags: optional list of network tags (e.g. ["allow-mongo"])
     """
     if instance_exists(instance_name):
-        logger.info("Instance %s already exists; skipping create.", instance_name)
+        logger.info("Instance %s already exists; skipping create.",
+                    instance_name)
         return
 
     client = _compute_client()
@@ -137,7 +136,8 @@ def create_vm(
         "metadata": {"items": metadata_items},
     }
 
-    logger.info("Creating VM %s in %s (%s)", instance_name, settings.gcp_zone, machine_type)
+    logger.info("Creating VM %s in %s (%s)", instance_name,
+                settings.gcp_zone, machine_type)
     start = time.monotonic()
     operation = client.instances().insert(
         project=settings.gcp_project_id,
