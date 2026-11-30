@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Optional
 
 from google.cloud import storage
+from google.cloud.storage.constants import PUBLIC_ACCESS_PREVENTION_ENFORCED
 from config.settings import Settings
 
 import time
@@ -25,28 +26,42 @@ def create_bucket(
         region: Optional[str] = None,
         storage_class: str = "STANDARD",
 ) -> None:
-    """Create a new GCS bucket."""
-    # Initialize client
+    """Create a new GCS bucket with security settings enabled.
+
+    - Uniform bucket-level access: permissions are managed only by IAM (no per-object ACLs).
+    - Public access prevention "enforced": the bucket and its objects can never be made public, even by mistake.
+    """
     settings = Settings()
     client = _client()
 
-    # Use default settings if not provided
     bucket_name = bucket_name or settings.gcs_raw_bucket
     region = region or settings.gcp_region
 
-    # Check if bucket already exists
     existing = client.lookup_bucket(bucket_name)
     if existing:
+        iam = existing.iam_configuration
+        if (not iam.uniform_bucket_level_access_enabled
+                or iam.public_access_prevention
+                != PUBLIC_ACCESS_PREVENTION_ENFORCED):
+            logger.warning(
+                "Bucket %s exists but security settings differ: "
+                "uniform_access=%s, public_access_prevention=%s",
+                bucket_name,
+                iam.uniform_bucket_level_access_enabled,
+                iam.public_access_prevention,
+            )
         logger.info("Bucket %s already exists; skipping create.", bucket_name)
         return
 
-    # Create the bucket
     bucket = storage.Bucket(client, name=bucket_name)
     bucket.storage_class = storage_class
+    bucket.iam_configuration.uniform_bucket_level_access_enabled = True
+    bucket.iam_configuration.public_access_prevention = (
+        PUBLIC_ACCESS_PREVENTION_ENFORCED
+    )
 
     logger.info("Creating bucket %s in region %s", bucket_name, region)
 
-    # Measuring time taken to create the bucket
     start = time.monotonic()
     client.create_bucket(bucket, location=region)
     duration = time.monotonic() - start
