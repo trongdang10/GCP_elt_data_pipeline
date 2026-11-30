@@ -3,6 +3,7 @@ Helper functions for Google Compute Engine (GCE) VM management.
 """
 from __future__ import annotations
 
+import json
 import logging
 import time
 from pathlib import Path
@@ -77,18 +78,32 @@ def _wait_for_operation(operation_name: str) -> None:
 def create_vm(
     instance_name: str,
     *,
-    machine_type: str = "e2-standard-2",
-    boot_disk_size_gb: int = 50,
-    image_project: str = "debian-cloud",
-    image_family: str = "debian-12",
-    startup_script: Optional[Path] = None,
+    machine_type: str = "e2-standard-8",
+    boot_disk_size_gb: int = 150,
+    boot_disk_type: str = "pd-balanced",
+    image_project: str = "ubuntu-os-cloud",
+    image_family: str = "ubuntu-2404-lts-amd64",
     tags: Optional[list[str]] = None,
+    labels: Optional[dict[str, str]] = None,
+    external_ip: bool = False,
+    startup_script: Optional[Path] = None,
+    dry_run: bool = False,
 ) -> None:
     """
     Create a VM instance if it does not exist.
 
-    startup_script: optional path to a script that installs MongoDB, etc.
-    tags: optional list of network tags (e.g. ["allow-mongo"])
+    Security defaults (decision log [1.5]):
+    - No external IP (external_ip=False): reach the VM through IAP only;
+      outbound traffic goes through Cloud NAT / Private Google Access.
+    - Shielded VM: Secure Boot, vTPM and integrity monitoring.
+    - OS Login required (also enforced project-wide by 3a_setup_network.sh).
+    - Runs as the pipeline service account (PIPELINE_SA), not the default
+      compute service account.
+
+    tags: network tags, e.g. ["iap-ssh"] so the IAP firewall rule applies.
+    labels: key/value labels on the VM and its boot disk; they show up in
+      the billing export, so costs can be grouped per component.
+    dry_run: log the request body and return without creating anything.
     """
     if instance_exists(instance_name):
         logger.info("Instance %s already exists; skipping create.",
@@ -96,21 +111,34 @@ def create_vm(
         return
 
     client = _compute_client()
+    zone = settings.gcp_zone
+    region = settings.gcp_region
+
     image_response = client.images().getFromFamily(
         project=image_project,
         family=image_family,
     ).execute()
     source_disk_image = image_response["selfLink"]
 
-    metadata_items = []
+    metadata_items = [{"key": "enable-oslogin", "value": "TRUE"}]
     if startup_script:
         script_text = Path(startup_script).read_text()
         metadata_items.append({"key": "startup-script", "value": script_text})
 
+    network_interface = {
+        "network": "global/networks/default",
+        "subnetwork": f"regions/{region}/subnetworks/default",
+    }
+    if external_ip:
+        network_interface["accessConfigs"] = [
+            {"type": "ONE_TO_ONE_NAT", "name": "External NAT"}
+        ]
+
     config = {
         "name": instance_name,
-        "machineType": _machine_type(settings.gcp_zone, machine_type),
+        "machineType": _machine_type(zone, machine_type),
         "tags": {"items": tags or []},
+        "labels": labels or {},
         "disks": [
             {
                 "boot": True,
@@ -118,30 +146,36 @@ def create_vm(
                 "initializeParams": {
                     "sourceImage": source_disk_image,
                     "diskSizeGb": boot_disk_size_gb,
+                    "diskType": f"zones/{zone}/diskTypes/{boot_disk_type}",
+                    "labels": labels or {},
                 },
             }
         ],
-        "networkInterfaces": [
-            {
-                "network": "global/networks/default",
-                "accessConfigs": [{"type": "ONE_TO_ONE_NAT", "name": "External NAT"}],
-            }
-        ],
+        "networkInterfaces": [network_interface],
         "serviceAccounts": [
             {
                 "email": service_account_email(),
                 "scopes": _SCOPES,
             }
         ],
+        "shieldedInstanceConfig": {
+            "enableSecureBoot": True,
+            "enableVtpm": True,
+            "enableIntegrityMonitoring": True,
+        },
         "metadata": {"items": metadata_items},
     }
 
-    logger.info("Creating VM %s in %s (%s)", instance_name,
-                settings.gcp_zone, machine_type)
+    if dry_run:
+        logger.info("Dry run, request body:\n%s", json.dumps(config, indent=2))
+        return
+
+    logger.info("Creating VM %s in %s (%s, %s GB %s)", instance_name, zone,
+                machine_type, boot_disk_size_gb, boot_disk_type)
     start = time.monotonic()
     operation = client.instances().insert(
         project=settings.gcp_project_id,
-        zone=settings.gcp_zone,
+        zone=zone,
         body=config,
     ).execute()
     _wait_for_operation(operation["name"])
