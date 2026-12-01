@@ -5,8 +5,7 @@ import logging
 import time
 from pathlib import Path
 
-from pymongo import MongoClient
-from config.settings import settings
+from gcp_data_collection.mongo import get_db
 
 OUTPUT = Path("output/product_id_urls.csv")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -14,8 +13,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 def export_product_urls():
     """Merge product_urls and product_urls_reco into one CSV."""
     t0 = time.monotonic()
-    client = MongoClient(settings.mongo_uri)
-    db = client[settings.mongo_db]
+    db = get_db()
 
     urls = {}
 

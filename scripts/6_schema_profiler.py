@@ -14,8 +14,8 @@ import logging
 import time
 from pathlib import Path
 
-from pymongo import MongoClient
-
+from config.settings import settings
+from gcp_data_collection.mongo import get_mongo_client
 from gcp_data_collection.schema_profiler_helpers import (
     profile_collection_one_pass,
     write_schema_fields,
@@ -56,14 +56,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
 
     parser.add_argument(
-        "--uri",
-        default="mongodb://localhost:27017",
-        help="MongoDB connection string. Default: mongodb://localhost:27017",
-    )
-    parser.add_argument(
         "--db-name",
-        required=True,
-        help="Target MongoDB database name.",
+        default=settings.mongo_db,
+        help=f"Target MongoDB database name. Default: {settings.mongo_db}",
     )
     parser.add_argument(
         "--collection-name",
@@ -119,8 +114,8 @@ def run() -> None:
     # Normalize scan_limit semantics
     scan_limit = args.scan_limit if args.scan_limit and args.scan_limit > 0 else None
 
-    # Create MongoDB client – context-managed for clean shutdown
-    client = MongoClient(args.uri)
+    # Authenticated client (password from Secret Manager, never on the command line)
+    client = get_mongo_client()
     db = client[args.db_name]
     coll = db[args.collection_name]
 

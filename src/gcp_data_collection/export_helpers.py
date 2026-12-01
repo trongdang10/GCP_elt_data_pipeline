@@ -18,11 +18,11 @@ from typing import Any, Dict, Iterable, List, Tuple
 
 from google.cloud import storage
 from google.api_core.exceptions import GoogleAPIError
-from pymongo import MongoClient
 from pymongo.collection import Collection
 from pymongo.errors import PyMongoError
 
 from config.settings import settings
+from gcp_data_collection.mongo import get_db
 
 
 # Base directories for logs and local exports
@@ -65,12 +65,10 @@ def get_logger() -> logging.Logger:
 
 def get_mongo_collection(collection_name: str) -> Collection:
     """
-    Create a MongoClient using settings.mongo_uri and return the target collection.
-    Connection details are fully managed via environment variables.
+    Return the target collection, using the shared authenticated client
+    (password from Secret Manager, see gcp_data_collection.mongo).
     """
-    client = MongoClient(settings.mongo_uri)
-    db = client[settings.mongo_db]
-    return db[collection_name]
+    return get_db()[collection_name]
 
 
 def stream_collection_batches(

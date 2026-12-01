@@ -10,8 +10,7 @@ export PIPELINE_SA="<pipeline-sa-name>@${GCP_PROJECT_ID}.iam.gserviceaccount.com
 export INVOKER_SA="<service-account-name>@${GCP_PROJECT_ID}.iam.gserviceaccount.com"
 
 # --- MongoDB (on the VM) ---
-# Avoid @ : / ? # in the password, or URL-encode them.
-export MONGO_USER="<user>"
-export MONGO_PASSWORD="<password>"
-export MONGO_URI="mongodb://${MONGO_USER}:${MONGO_PASSWORD}@localhost:27017"
-export MONGO_DB="glamira"
+# No MongoDB password or URI here (decision log [1.7a]): the scripts read the
+# password from Secret Manager (secret mongo-app-password) at runtime.
+# Host, port, user and database have defaults in config/settings.py;
+# on the VM they come from config/vm_env.sh.

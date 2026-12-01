@@ -34,6 +34,8 @@ def main() -> None:
     print(f"  Raw bucket:   {settings.gcs_raw_bucket}")
     print(f"  Pipeline SA:  {settings.pipeline_sa or '(not set)'}")
     print(f"  Mongo DB:     {settings.mongo_db}")
+    print(f"  Mongo user:   {settings.mongo_app_user}@{settings.mongo_host}:{settings.mongo_port}"
+          f" (password: Secret Manager '{settings.mongo_app_secret}')")
 
     check_adc()
     print("All required environment variables and credentials are present.")

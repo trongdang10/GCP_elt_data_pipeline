@@ -8,11 +8,12 @@ from typing import Iterable
 import IP2Location
 from pymongo import MongoClient, UpdateOne
 from config.settings import settings
+from gcp_data_collection.mongo import get_mongo_client
 
 logger = logging.getLogger(__name__)
 
 def _client() -> MongoClient:
-    return MongoClient(settings.mongo_uri)
+    return get_mongo_client()
 
 def iter_distinct_ips(coll, batch_size: int = 50_000) -> Iterable[str]:
     pipeline = [
