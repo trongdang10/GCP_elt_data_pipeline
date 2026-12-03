@@ -1,162 +1,146 @@
 #!/usr/bin/env python3
 """
-CLI entrypoint for MongoDB schema profiling.
+CLI entrypoint for MongoDB schema profiling (decision log [1.7d]).
 
-Responsibilities:
-- Parse CLI arguments (MongoDB connection + scan limits + output directory).
-- Connect to MongoDB.
-- Orchestrate field discovery and profiling using helper functions.
-- Emit schema_fields.txt and schema_profile.csv into the output directory.
+- Full scan by default; --sample N profiles N random documents ($sample)
+  as a quick test before the full scan.
+- Statistics per event type (`collection` field) plus an `__all__` group.
+- Example values only for allow-listed fields (no personal data in outputs).
+- Outputs, named after the mode (full / sample<N>):
+    output/schema_profile_<mode>.csv
+    output/schema_fields_<mode>.txt
+    output/schema_profile_<mode>_run.json
+
+Run on the VM (MongoDB listens on 127.0.0.1 only):
+    source ~/glamira/config/vm_env.sh
+    ~/glamira/.venv/bin/python ~/glamira/scripts/6_schema_profiler.py --sample 100000
 """
 
 import argparse
 import logging
+import platform
+import socket
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 from config.settings import settings
 from gcp_data_collection.mongo import get_mongo_client
 from gcp_data_collection.schema_profiler_helpers import (
-    profile_collection_one_pass,
+    ALL_GROUP,
+    iter_collection,
+    profile_documents,
+    write_run_summary,
     write_schema_fields,
     write_schema_profile_csv,
 )
 
-# =========================
-# Logging configuration
-# =========================
 BASE_DIR = Path(__file__).resolve().parent.parent
-# project root: gcp-data-collection/logs
 LOG_DIR = BASE_DIR / "logs"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
-log_file = LOG_DIR / f"schema_profiler.log"
 
-# Cấu hình logging: ghi cả ra file, cả ra console
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(message)s",
     handlers=[
-        logging.FileHandler(log_file, encoding="utf-8"),  # log file
-        logging.StreamHandler(),                          # log ra stdout
+        logging.FileHandler(LOG_DIR / "schema_profiler.log", encoding="utf-8"),
+        logging.StreamHandler(),
     ],
 )
 
 
-# =========================
-# CLI argument setup
-# =========================
-
 def build_arg_parser() -> argparse.ArgumentParser:
-    """
-    Configure the command-line interface for the schema profiler.
-    This is the single source of truth for runtime parameters.
-    """
     parser = argparse.ArgumentParser(
-        description="MongoDB schema profiler (including nested fields via dot-notation)."
+        description="MongoDB schema profiler: nested fields, per event type, type consistency."
     )
-
     parser.add_argument(
         "--db-name",
         default=settings.mongo_db,
-        help=f"Target MongoDB database name. Default: {settings.mongo_db}",
+        help=f"MongoDB database. Default: {settings.mongo_db}",
     )
     parser.add_argument(
         "--collection-name",
-        required=True,
-        help="Target MongoDB collection name to profile.",
+        default="summary",
+        help="MongoDB collection to profile. Default: summary",
     )
     parser.add_argument(
-        "--scan-limit",
+        "--sample",
         type=int,
-        default=100000,
-        help=(
-            "Max number of documents to scan for discovery and profiling. "
-            "Use a positive integer for sampling, or 0/negative for full collection."
-        ),
+        default=0,
+        help="Profile N random documents with $sample. 0 (default) = full scan.",
+    )
+    parser.add_argument(
+        "--progress-every",
+        type=int,
+        default=1_000_000,
+        help="Log progress every N documents. Default: 1000000",
     )
     parser.add_argument(
         "--output-dir",
-        default="output",
-        help="Directory where schema_fields.txt and schema_profile.csv will be written.",
+        default=str(BASE_DIR / "output"),
+        help="Directory for the output files. Default: <project>/output",
     )
-
     return parser
 
 
-# =========================
-# Orchestration logic
-# =========================
-
-# Core orchestration function: wires up MongoDB and helper utilities
 def run() -> None:
-    """
-    Orchestration for one-pass schema profiling:
+    args = build_arg_parser().parse_args()
+    if args.sample < 0:
+        raise SystemExit("--sample must be 0 (full scan) or a positive number")
 
-    1) Parse CLI arguments.
-    2) Connect to MongoDB.
-    3) Run one-pass profiling (discover + profile).
-    4) Write:
-        - schema_fields.txt
-        - schema_profile.csv
-    """
-
-    parser = build_arg_parser()
-    args = parser.parse_args()
-
-    # Configure basic logging for operational visibility
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(message)s",
-    )
-
+    sample = args.sample or None
+    mode = f"sample{args.sample}" if sample else "full"
     output_dir = Path(args.output_dir)
 
-    # Normalize scan_limit semantics
-    scan_limit = args.scan_limit if args.scan_limit and args.scan_limit > 0 else None
-
-    # Authenticated client (password from Secret Manager, never on the command line)
     client = get_mongo_client()
-    db = client[args.db_name]
-    coll = db[args.collection_name]
+    coll = client[args.db_name][args.collection_name]
 
+    started_at = datetime.now(timezone.utc)
     logging.info(
-        "Starting schema profiling: db=%s collection=%s scan_limit=%s output_dir=%s",
-        args.db_name,
-        args.collection_name,
-        args.scan_limit,
-        output_dir,
+        "Starting schema profiling: db=%s collection=%s mode=%s output_dir=%s",
+        args.db_name, args.collection_name, mode, output_dir,
     )
 
-    # One-pass profiling
-    logging.info("Profiling collection (including nested fields)...")
     start = time.monotonic()
-    profiles = profile_collection_one_pass(coll, scan_limit=scan_limit)
+    profiler = profile_documents(
+        iter_collection(coll, sample=sample),
+        progress_every=args.progress_every,
+    )
     duration = time.monotonic() - start
+
+    profiles = profiler.profiles()
+    total_docs = profiler.total_docs
+    all_fields = [p for p in profiles if p.collection == ALL_GROUP]
+    mixed = sorted(p.field for p in all_fields if p.mixed_type)
     logging.info(
-        "One-pass profiling completed: %d fields profiled in %.2f seconds "
-        "(total_docs=%s)",
-        len(profiles),
-        duration,
-        profiles[0].total_docs if profiles else 0,
+        "Profiling completed: %d documents, %d event types, %d fields, "
+        "%d mixed-type fields in %.2f s (%.0f docs/s)",
+        total_docs, len(profiler.group_docs), len(all_fields), len(mixed),
+        duration, total_docs / duration if duration else 0.0,
     )
 
-    # Write schema_fields.txt (derived from profiles)
-    fields_path = write_schema_fields(profiles, output_dir=output_dir)
-    logging.info(
-        "Field list exported to %s (derived from one-pass stats, no extra DB scan).",
-        fields_path,
+    csv_path = write_schema_profile_csv(profiles, output_dir / f"schema_profile_{mode}.csv")
+    fields_path = write_schema_fields(profiles, output_dir / f"schema_fields_{mode}.txt")
+    summary_path = write_run_summary(
+        {
+            "mode": mode,
+            "db": args.db_name,
+            "collection": args.collection_name,
+            "started_at_utc": started_at.isoformat(timespec="seconds"),
+            "duration_s": round(duration, 2),
+            "docs_per_s": round(total_docs / duration) if duration else None,
+            "total_docs": total_docs,
+            "docs_per_event_type": dict(sorted(profiler.group_docs.items())),
+            "fields": len(all_fields),
+            "mixed_type_fields": mixed,
+            "mongodb_version": client.server_info().get("version"),
+            "python_version": platform.python_version(),
+            "host": socket.gethostname(),
+        },
+        output_dir / f"schema_profile_{mode}_run.json",
     )
-
-    # Write schema_profile.csv
-    csv_path = write_schema_profile_csv(profiles, output_dir=output_dir)
-    logging.info(
-        "Field profile exported to %s.",
-        csv_path,
-    )
-
-    logging.info("Schema profiling workflow completed successfully.")
+    logging.info("Wrote %s, %s, %s", csv_path, fields_path, summary_path)
 
 
-# Standard Python entrypoint guard
 if __name__ == "__main__":
     run()
