@@ -51,17 +51,12 @@ poetry install
    ```
    Outputs: `output/schema_fields.txt`, `output/schema_profile.csv`.
 
-6) **Build product URL mappings in Mongo**  
+6) **Build the product id → URL list** (on the VM)  
    ```bash
-   bash scripts/8_build_product_urls.sh
+   ~/glamira/.venv/bin/python scripts/8_build_product_urls.py --sample 100000
+   ~/glamira/.venv/bin/python scripts/8_build_product_urls.py
    ```
-   Creates collections `product_urls` and `product_urls_reco` in Mongo.
-
-7) **Export product URLs to CSV**  
-   ```bash
-   poetry run python scripts/9_export_product_urls.py
-   ```
-   Output: `output/product_id_urls.csv` (product_id → url).
+   Creates collection `product_urls` and `output/product_urls_full.csv` (product_id, store URL without query string, event counts, store hosts by events). A full run also counts `checkout_success` cart lines whose product is not in the list.
 
 8) **IP location enrichment**  
    Set `BIN_PATH` in `scripts/7_process_ip_location.py` to your IP2Location BIN, then run:
@@ -79,7 +74,7 @@ poetry install
 
 ## Outputs
 - `output/schema_fields.txt`, `output/schema_profile.csv` — schema profiling.
-- `output/product_id_urls.csv` — product_id → url mapping.
+- `output/product_urls_full.csv` — product_id → store URL (no query string) and store hosts.
 - `output/ip_locations_*.csv` — enriched IP geolocation data.
 - `output/product_names_*.csv` — crawled product names from product id.
 - Logs in `logs/` for crawlers and enrichment scripts.
