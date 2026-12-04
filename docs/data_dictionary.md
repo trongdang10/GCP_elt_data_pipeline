@@ -1,8 +1,15 @@
-# Data Dictionary: `glamira.summary`
+# Data Dictionary: MongoDB database `glamira`
 
-Tracking events of the Glamira jewellery web shops (one record = one event in a visitor's session), restored from the course dump into MongoDB. This dictionary describes every field found in the data and the issues to handle in the BigQuery raw layer (Phase 2) and in dbt (Phase 3).
+Tracking data of the Glamira jewellery web shops and the data derived from it in Phase 1. This dictionary describes every field and the issues to handle in the BigQuery raw layer (Phase 2) and in dbt (Phase 3).
 
-## 1. Overview
+| Collection | Records | Content | Produced by | Sections |
+|---|---:|---|---|---|
+| `summary` | 41,432,473 | Tracking events (one record = one event in a visitor's session), restored from the course dump | MongoDB restore | §1–§6 |
+| `ip_locations` | 3,239,628 | Country, region and city of each distinct `summary.ip` | IP lookup, `scripts/7_process_ip_location.py` | §7 |
+
+Join: `summary.ip = ip_locations._id` (many events to one IP).
+
+## 1. `summary`: overview
 
 | Item | Value |
 |---|---|
@@ -23,7 +30,7 @@ Tracking events of the Glamira jewellery web shops (one record = one event in a 
 - *Confidence*: `confirmed` = backed by the profiling figures or values; `inferred` = deduced from the field name and example values, to be validated.
 - *Example values* are written by hand. Values of identifiers and personal data are never shown, only their format.
 
-## 2. Event types
+## 2. `summary`: event types
 
 Fields present in every event type (not repeated below): `_id`, `api_version`, `collection`, `current_url`, `device_id`, `email_address`, `ip`, `local_time`, `referrer_url`, `resolution`, `show_recommendation`, `store_id`, `time_stamp`, `user_agent`, `user_id_db`.
 
@@ -57,7 +64,7 @@ Fields present in every event type (not repeated below): `_id`, `api_version`, `
 | `sorting_relevance_click_action` | 1,713 | <0.01% | Product clicked in a relevance-sorted listing | `recommendation_product_id`, `recommendation_product_position` |
 | `back_to_product_action` | 561 | <0.01% | Returned to a product page | `product_id` |
 
-## 3. Fields
+## 3. `summary`: fields
 
 ### Event and time
 
@@ -76,7 +83,7 @@ Fields present in every event type (not repeated below): `_id`, `api_version`, `
 | `device_id` | string | 100% | 100% | all 27 | Identifier of the browser / device. | inferred | opaque string (values not shown); 7,691,556 distinct; up to 20,902 events per value | **personal data** (online identifier) | Pseudonymize before marts. |
 | `user_id_db` | string | 100% | 100% | all 27 | Customer account id in the shop database. | inferred | string (values not shown); **95.2% empty string** (not logged in); 31,127 distinct non-empty | **personal data** | Treat `''` as NULL; pseudonymize before marts. |
 | `email_address` | string (+ null) | 100% | >99.99% | all 27 | E-mail address of the visitor. | inferred | string (values not shown); null in 397 records | **personal data** | Share of empty strings not measured. Never expose in marts. |
-| `ip` | string | 100% | 100% | all 27 | IP address of the visitor. | inferred | IPv4-style string (values not shown); 3,239,628 distinct; one IP has 63,448 events | **personal data** (GDPR) | Input of IP location (Phase 1 step 5); pseudonymize afterwards. Very frequent IPs: possible bots / proxies. |
+| `ip` | string | 100% | 100% | all 27 | IP address of the visitor. | confirmed | IPv4 dotted string (values not shown); 3,239,628 distinct, of which 1,474 IPv6 and 1 the text `unknown` (6 records); one IP has 63,448 events | **personal data** (GDPR) | Join key to `ip_locations._id` (§7). Treat `unknown` as NULL. Pseudonymize after the join, or with the same key on both sides. Very frequent IPs: possible bots / proxies. |
 | `user_agent` | string | 100% | 100% | all 27 | Browser user-agent string. | confirmed | e.g. `Mozilla/5.0 (iPhone; CPU iPhone OS 13_4_1 like Mac OS X) …` | quasi-identifier | Parse into device / OS / browser if needed. |
 | `resolution` | string (+ null) | 100% | >99.99% | all 27 | Screen resolution of the device. | confirmed | `<width>x<height>`, e.g. `375x667` | — | — |
 | `store_id` | string | 100% | 100% | all 27 | Id of the country shop (glamira.de, glamira.fr, …). | inferred | integer as string, e.g. `6`, `12`, `50` | — | Map to a store / country dimension; mapping table not in the data. |
@@ -146,7 +153,7 @@ Fields present in every event type (not repeated below): `_id`, `api_version`, `
 | `utm_source` | bool / string (+ null) | 26.42% | 26.41% | `view_product_detail` | Campaign source. | inferred | **bool `false`** (no campaign) in 99.2%, otherwise string, e.g. `criteo`, `recommendation` | — | `false` → NULL; `view_product_detail` only. |
 | `utm_medium` | bool / string (+ null) | 26.42% | 26.41% | `view_product_detail` | Campaign medium. | inferred | **bool `false`** in 99.2%, otherwise string, e.g. `retargeting`, `autocomplete` | — | Same as `utm_source`. |
 
-## 4. Nested structures
+## 4. `summary`: nested structures
 
 **`option`** has two shapes depending on the event type (exact BSON types from `$type`):
 
@@ -168,7 +175,7 @@ cart_products[]
 
 `cart_products.option` is an array in 673,929 product lines and a string in 148,509.
 
-## 5. Data quality issues
+## 5. `summary`: data quality issues
 
 | # | Issue | Evidence | Handling (proposed) |
 |---|---|---|---|
@@ -182,13 +189,16 @@ cart_products[]
 | 8 | Field names that need renaming | `option.category id` (space), `option.Kollektion` (capital letter) | Rename on load |
 | 9 | Very frequent visitors | one IP has 63,448 events; one `device_id` has 20,902 | Investigate bots before traffic metrics |
 | 10 | No index on `collection` | every filter by event type is a full collection scan | Irrelevant after loading to BigQuery (partition / cluster there) |
+| 11 | Placeholder text instead of a missing IP | `ip` = `unknown` in 6 records (5 `view_listing_page`, 1 `view_product_detail`); `lookup_status = invalid` in §7 | Treat as NULL in staging |
 
-## 6. Sensitive fields
+## 6. Sensitive fields (both collections)
 
 | Field | Category | Planned handling |
 |---|---|---|
 | `email_address` | personal data | Not exposed beyond the raw layer; pseudonymize with keyed HMAC-SHA256 (planned) |
 | `ip` | personal data (GDPR) | Used for IP location, then pseudonymized (planned) |
+| `ip_locations._id` (CSV column `ip`) | personal data (GDPR): the same IP addresses as `summary.ip` | Raw layer only; CSV stays on the VM until the Phase 2 export; pseudonymize with the same key as `summary.ip` (planned) |
+| `ip_locations.city`, `region`, `country_*` | location derived from the IP: personal data once joined to a visitor or event | In marts only as aggregates (counts per country / region / city), never next to a visitor identifier |
 | `device_id` | personal data (online identifier) | Pseudonymize (planned) |
 | `user_id_db` | personal data | Pseudonymize (planned) |
 | `key_search` | free text, may contain personal data | Not exposed raw; aggregate or drop |
@@ -197,3 +207,61 @@ cart_products[]
 | `current_url`, `referrer_url` | query strings may contain personal data | Strip query strings where not needed |
 
 A dbt test will check that no e-mail address or IPv4 address reaches the mart layer (planned for Phase 3).
+
+## 7. `ip_locations`: IP location
+
+### 7.1 Overview
+
+| Item | Value |
+|---|---|
+| Source | MongoDB 8.0.38, database `glamira`, collection `ip_locations`; same rows in `output/ip_locations_full.csv` on the VM (kept there until the Phase 2 export) |
+| Records | **3,239,628**: one per distinct value of `summary.ip` (all 41,432,473 events covered) |
+| Fields | 8 in MongoDB, 6 columns in the CSV (§7.2) |
+| Lookup source | IP2Location DB3 BIN dated **2016-11-29**: 8,891,452 IPv4 ranges, **0 IPv6 ranges**, no coordinates |
+| Located | **98.82% of IPs, 98.876% of events** (`lookup_status = ok`) |
+| Indexes | `_id_` only |
+| Produced | 2026-12-04 11:52:10 UTC, commit `46e7c15`, `ip2location-python` 8.11.0, 330 s on the VM |
+
+**How it was produced.** `scripts/7_process_ip_location.py` groups `summary` by `ip` in MongoDB (`$group`, with the number of events per IP), looks up each distinct IP in the BIN file, and writes each result to a temporary collection and to the CSV in a single pass. The temporary collection replaces `ip_locations` (`renameCollection`) only if it holds exactly one document per distinct IP, so a failed run never leaves a partial table under the real name. Placeholder strings returned by IP2Location (`-`, "This parameter is unavailable…", "IPV6 ADDRESS MISSING…", "INVALID…") are stored as NULL, and `lookup_status` records the reason.
+
+### 7.2 Fields
+
+| Field (MongoDB) | CSV column | BSON type | Null when | Meaning | Format / example | Sensitivity | Notes for Phase 2/3 |
+|---|---|---|---|---|---|---|---|
+| `_id` | `ip` | string | never | IP address, exactly as stored in `summary.ip`. | IPv4 dotted string (values not shown); also 1,474 IPv6 and the text `unknown` | **personal data** (GDPR) | Join key: `summary.ip = ip_locations._id`. Unique. |
+| `country_code` | `country_code` | string | `lookup_status` ≠ `ok` (never null when `ok`) | Country of the IP. | two-letter code, e.g. `US`, `DE`, `HK` | location (§6) | `lookup_status = ok` ⇔ `country_code` not null (checked on all records). |
+| `country_name` | `country_name` | string | `lookup_status` ≠ `ok` | Country name in English. | e.g. `United States`, `Hong Kong` | location (§6) | — |
+| `region` | `region` | string | `lookup_status` ≠ `ok`; share of NULL among `ok` not measured | Region / state / province in English. | e.g. `California`, `North Carolina`, `Hong Kong (SAR)` | location (§6) | — |
+| `city` | `city` | string | `lookup_status` ≠ `ok`; share of NULL among `ok` not measured | City name in English. | e.g. `Mountain View`, `Durham` | location (§6) | City names repeat across countries: group by country + region + city. |
+| `lookup_status` | `lookup_status` | string | never | Outcome of the lookup. | 6 values (§7.3) | — | Filter `= 'ok'` for location metrics; report the share of other values. |
+| `lookup_at` | — | date | never | Time of the lookup run (same value in every record of a run). | `2026-12-04 11:52:10 UTC` | — | Not in the CSV: add from the run metadata if needed. |
+| `source` | — | string | never | Lookup database and its date. | `IP2Location DB3 2016-11-29` (only value) | — | Not in the CSV. Use as attribution text. |
+
+There is no `latitude` / `longitude`: the DB3 edition has no coordinates (the first run had the placeholder text "This parameter is unavailable…" in these two columns for every record, so they were dropped). Dashboards map by country / region / city name.
+
+**CSV vs MongoDB.** In the CSV, NULL is written as an empty field, the key column is named `ip`, and `lookup_at` / `source` are absent. Whether a load turns empty fields into NULL depends on its CSV options (`null_marker`, quoting): check it on the loaded table, and apply `NULLIF(x, '')` in staging so the result is the same either way.
+
+### 7.3 `lookup_status` values
+
+| Value | Meaning | IPs | % IPs | Events | % events |
+|---|---|---:|---:|---:|---:|
+| `ok` | Public IPv4 with a country in the BIN | 3,201,386 | 98.82% | 40,966,752 | 98.876% |
+| `not_found` | Public IPv4 without a country in the BIN | 36,471 | 1.13% | 455,806 | 1.100% |
+| `ipv6_not_supported` | IPv6 address; the BIN has no IPv6 ranges | 1,474 | 0.05% | 4,009 | 0.0097% |
+| `not_public` | Private, loopback or reserved address | 296 | 0.01% | 5,900 | 0.014% |
+| `invalid` | Not an IP address (the text `unknown`, §5 #11) | 1 | <0.01% | 6 | <0.001% |
+| `error` | The lookup library raised an exception | 0 | 0% | 0 | 0% |
+
+### 7.4 Limitations
+
+| # | Limitation | Evidence | Effect / handling |
+|---|---|---|---|
+| 1 | Lookup database older than the events | BIN dated 2016-11-29; events 2020-04-01 → 2020-06-04 (about 3.5 years later) | IP ranges may have changed owner or place since 2016; city level is less reliable than country level. State in the dashboard. |
+| 2 | Public IPs not found | `not_found` = 1.100% of events | Probably ranges allocated or moved after 2016 (inferred, not verified). Show as "Unknown" rather than dropping the events. |
+| 3 | No IPv6 lookup | `ipv6_not_supported` = 0.0097% of events | Negligible; a LITE IPv6 BIN would cover it. |
+| 4 | No coordinates | DB3 edition | Map by name; ambiguous city names need country + region. |
+| 5 | Location of the connection, not of the person | very frequent IPs (§5 #9) | VPNs, proxies, corporate gateways and mobile carriers place visitors where their network exits. |
+
+### 7.5 Source and licence
+
+Location data: **IP2Location** DB3 (IP-COUNTRY-REGION-CITY), version 2016-11-29, https://www.ip2location.com. The BIN file is licensed and is not redistributed: it is not in Git and not on GCS, and it was copied straight from the local machine to the VM. Dashboards and reports that show location data credit IP2Location.
