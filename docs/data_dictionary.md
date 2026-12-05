@@ -6,8 +6,12 @@ Tracking data of the Glamira jewellery web shops and the data derived from it in
 |---|---:|---|---|---|
 | `summary` | 41,432,473 | Tracking events (one record = one event in a visitor's session), restored from the course dump | MongoDB restore | §1–§6 |
 | `ip_locations` | 3,239,628 | Country, region and city of each distinct `summary.ip` | IP lookup, `scripts/7_process_ip_location.py` | §7 |
+| `product_names` (CSV file, not in MongoDB) | 19,511 | Current catalog name and attributes of each product id | Crawler, `scripts/10_crawl_product_names.py` | §8 |
 
-Join: `summary.ip = ip_locations._id` (many events to one IP).
+Joins:
+
+- `summary.ip = ip_locations._id` (many events to one IP).
+- `summary.product_id = product_names.product_id` (both strings), and `CAST(cart_products.product_id AS STRING) = product_names.product_id` (the cart field is an int).
 
 ## 1. `summary`: overview
 
@@ -206,6 +210,8 @@ cart_products[]
 | `order_id`, `_id` | record identifiers | Values not published in documentation |
 | `current_url`, `referrer_url` | query strings may contain personal data | Strip query strings where not needed |
 
+`product_names` (§8) holds public catalog data only and no personal data.
+
 A dbt test will check that no e-mail address or IPv4 address reaches the mart layer (planned for Phase 3).
 
 ## 7. `ip_locations`: IP location
@@ -265,3 +271,81 @@ There is no `latitude` / `longitude`: the DB3 edition has no coordinates (the fi
 ### 7.5 Source and licence
 
 Location data: **IP2Location** DB3 (IP-COUNTRY-REGION-CITY), version 2016-11-29, https://www.ip2location.com. The BIN file is licensed and is not redistributed: it is not in Git and not on GCS, and it was copied straight from the local machine to the VM. Dashboards and reports that show location data credit IP2Location.
+
+## 8. `product_names`: product names (crawled)
+
+### 8.1 Overview
+
+| Item | Value |
+|---|---|
+| Source | `reactdata` endpoint of the Glamira web shops (`/productcustomizer/reactdata/index/id/<product_id>/`, allowed in their `robots.txt`); file `output/1.10/product_names_full.csv` on the Mac (not in MongoDB, not in Git) |
+| Records | **19,511**, one per product id: the 19,417 ids of the product events of Phase 1 step 6 (`source = events`) + 94 ids of `checkout_success.cart_products` missing from that list (`source = cart`) |
+| Columns | 16 (§8.2): 8 catalog fields + 8 crawl metadata fields |
+| Named | **18,750 (96.10%)**; product ids from events: 18,656 / 19,417 (96.08%); all 94 cart ids |
+| Language | English (`www.glamira.co.uk`, `store_code = glgb`) for 18,749 names; 1 Italian name (§8.4 #7) |
+| Key | `product_id` unique (0 duplicates); `sku` also unique among named products (18,750 distinct) |
+| Produced | 2026-12-05 13:18:45 → 22:46:48 UTC (`crawled_at_utc`), commit `e5f0805`, in two runs (the first one stopped by hand, the second resumed from the checkpoint); 27,306 product requests at about 2 per second |
+
+**How it was produced.** For each product id the crawler asks `www.glamira.co.uk`, then `www.glamira.ie`, then the other shops where the product had events (by number of events); only a "404 Product not found" answer moves on to the next shop. `www.glamira.com` is never asked: it answers automated requests with a bot challenge, and the crawler never bypasses bot protection. Shops whose `robots.txt` could not be read (`www.glamira.al`, `www.glamira.store`, `www.glamira.com.ua`) are skipped. The crawler keeps only the 8 whitelisted fields of the answer, checks that the answer is for the product id asked, sends one shared limit of 2 requests per second with an identifying user agent, and stops on repeated blocks or 429 answers (none happened). Each finished product is appended to a checkpoint at once, and the CSV is rebuilt from it at the end of every run.
+
+### 8.2 Columns
+
+All columns are text in the CSV; an empty field means NULL.
+
+| Column | Empty when | Meaning | Format / example | Notes for Phase 2/3 |
+|---|---|---|---|---|
+| `product_id` | never | Catalog id of the product. | integer as string, `76515` … `111419` | Natural key of `dim_product`. Load as STRING, like `summary.product_id`. |
+| `product_name` | `crawl_status` ≠ `ok` | Current product name in the catalog (English shop). | e.g. `Wedding Ring Brilliant Dawn`, `Women's Necklace Eron`; at most 49 characters; 493 names with non-ASCII characters (`Ø`, `’`) | Not unique (18,725 distinct among 18,750): never join on it. Collapse double spaces (§8.4 #6). |
+| `sku` | `crawl_status` ≠ `ok` | Stock keeping unit. | e.g. `C9042_001/F9042`, `P3726/X3728`; free gifts `FP-…` | Unique among named products. Free-gift rule: §8.4 #1. |
+| `product_type` | `crawl_status` ≠ `ok` | Product type. | 15 values, e.g. `wedding_ring` (10,511), `ring` (3,147), `pendant` (1,928) | **Placeholders `--_select_--` (55) and `-1` (52)** → NULL; `collier` (10) is an older name for necklace (§8.4 #3). |
+| `type_id` | `crawl_status` ≠ `ok` | Product kind in the shop system. | `simple` (15,184), `product_set` (3,561), `virtual` (4), `deposit` (1) | `virtual` / `deposit` are not jewellery (§8.4 #2). |
+| `category_name` | `crawl_status` ≠ `ok`, and **98.71% of named products** | Category label. | e.g. `Wedding Rings`, `Earrings` | Too sparse to use; take categories from `product_type`. |
+| `collection` | `crawl_status` ≠ `ok`, and 594 named products (3.17%) | Design collection. | 74 lowercase values, e.g. `twinset`, `vintage`, `classic` | — |
+| `gender` | `crawl_status` ≠ `ok`, and 4,565 named products (24.35%) | Target gender. | `women` (10,002), `men` (4,183) | Show empty as "unspecified". |
+| `store_code` | `crawl_status` ≠ `ok` | Shop that gave the answer, as the shop names itself. | `glgb` (18,749), `glit` (1) | Use to filter or flag non-English names. |
+| `crawl_status` | never | Outcome of the crawl for this product. | 3 values in this file (§8.3) | Filter `= 'ok'` for names; keep the others as "unknown product". |
+| `http_status` | `no_store_url` | HTTP status of the last answer. | `200` (`ok`), `404` (`not_found`) | Audit only. |
+| `store_host` | `crawl_status` ≠ `ok` | Shop host that gave the name. | `www.glamira.co.uk` (18,749), `www.glamira.it` (1) | Audit only. |
+| `stores_tried` | never | Number of shops asked. | `0` (`no_store_url`), `1` (18,749 `ok`), up to `57` (`not_found`) | Audit only. |
+| `attempts` | never | Number of requests for this product, retries included. | equals `stores_tried` in this file (0 retries) | Audit only. |
+| `source` | never | Why the id is in the file. | `events` (19,417), `cart` (94) | `cart` ids have no product event (they are free gifts, §8.4 #1). |
+| `crawled_at_utc` | never | Time the answer was received. | ISO 8601 with offset, e.g. `2026-12-05T13:18:46+00:00` | Names change over time (§8.5): the name is the one valid at this time, not at event time (2020). |
+
+### 8.3 `crawl_status` values
+
+| Value | Meaning | Products | % |
+|---|---|---:|---:|
+| `ok` | Name found | 18,750 | 96.10% |
+| `not_found` | Every shop asked answered "404 Product not found": probably removed from the catalog | 435 | 2.23% |
+| `no_store_url` | No event URL on a shop host, so no shop to ask (events only on `www.ring-paare.de`, 317, or on test hosts, 9; decision log [1.9]) | 326 | 1.67% |
+
+The crawler can also write `blocked`, `rate_limited`, `server_error`, `network_error`, `redirect`, `too_large`, `parse_error`, `http_error`, `robots_disallowed` and `invalid_product_id`; none of them is in the final file.
+
+### 8.4 Data quality issues
+
+| # | Issue | Evidence | Handling (proposed) |
+|---|---|---|---|
+| 1 | Free gifts in orders | All 94 `cart` ids are free gifts (name `Free …`; 93 `sku` `FP-…` and 1 `Fp-Ossie`); 1 more free gift has events (`103062`, `sku` `HP-free`). The 94 `cart` ids alone make 6,000 of the 35,065 `checkout_success` cart lines | Flag in `dim_product`: `is_free_gift = LOWER(sku) LIKE 'fp-%' OR LOWER(product_name) LIKE 'free %'` (95 products; the `sku` prefix alone misses `103062`, a case-sensitive test misses `Fp-Ossie`). Check the line prices of these products in Phase 2 |
+| 2 | Non-jewellery items in the catalog | 5 products: `Express Shipping` (2), `Deposit`, `Order Surcharge`, `Shipping Label Fee`; `type_id` `virtual` / `deposit` | Flag (e.g. `is_merchandise = type_id NOT IN ('virtual', 'deposit')`) and exclude from product analysis |
+| 3 | Placeholder values in `product_type` | `--_select_--` 55 (among them 9 bridal sets and 4 items of #2), `-1` 52 (among them the `Deposit` of #2): together 107 (0.57%); `collier` 10 | `NULLIF` both placeholders; map `collier` to `necklace` (to confirm) |
+| 4 | Mostly empty fields | `category_name` empty in 98.71% of named products; `gender` in 24.35% | Do not use `category_name`; `gender` NULL → "unspecified" |
+| 5 | Products without a name | 435 `not_found` + 326 `no_store_url` = 761 (3.90%) | Keep the row with NULL name; show "Unknown product (id)" in dashboards |
+| 6 | Double spaces in names | 29 names, e.g. `Women's Wedding Ring  Noble Element` | `REGEXP_REPLACE(product_name, r'\s+', ' ')` in staging |
+| 7 | One non-English name | `80348` `Fede nuziale Charming Shine`: not in the English shops, found on `www.glamira.it` (`store_code = glit`) | Keep; flag with `store_code` |
+| 8 | CSV formula injection | 0 values of `product_name`, `sku`, `category_name`, `collection` start with `=`, `+`, `-` or `@` (`product_type = -1` is a number) | No action now; re-check on a new crawl before opening the CSV in a spreadsheet |
+
+### 8.5 Comparison with the first run (December 2025)
+
+The first run (old crawler, about 173 requests per second, non-200 answers counted as "not found") produced 18,567 names. It is kept only for comparison.
+
+| Item | Value |
+|---|---|
+| Products named in both runs | 18,566 |
+| Same name | **16,607 (89.45%)** |
+| Different name, first run used a non-English shop | 1,626 (`de` 814, `fr` 446, `pt` 177, `se` 109, …) |
+| Different name, both from an English shop | 333: 167 old names with the prefix `GLAMIRA …`, 142 other renames (e.g. `Women's Pendant Eron` → `Women's Necklace Eron`), 24 upper / lower case only |
+| Same `sku` | 18,560 of 18,566: the products are the same, the catalog renamed them |
+| Named now, not in the first run | 184 (94 `cart` + 90 `events`) |
+| Named in the first run, `not_found` now | 1 (`102315`) |
+
+Product names change over time, so a name belongs with its `crawled_at_utc`. Names of 2026 are used for events of 2020: for analysis by product this is acceptable (the `sku` is stable), but a dashboard should not present them as the names shown to visitors in 2020.
