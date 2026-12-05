@@ -33,6 +33,7 @@ from gcp_data_collection.product_urls import (
     clean_product_id,
     normalize_url,
     url_groups_pipeline,
+    write_cart_missing_ids,
     write_results,
 )
 
@@ -40,6 +41,11 @@ BUILT_AT = datetime(2026, 12, 4, tzinfo=timezone.utc)
 CLICK = "TESTCLICKID123"
 DE = "https://www.glamira.de"
 UK = "https://www.glamira.co.uk"
+
+
+def _read_csv(path):
+    with Path(path).open(newline="", encoding="utf-8") as f:
+        return list(csv.DictReader(f))
 
 
 class NormalizeUrlTests(unittest.TestCase):
@@ -210,6 +216,22 @@ class CartCoverageTests(unittest.TestCase):
         self.assertEqual(out["distinct_cart_products"], 2)
         self.assertEqual(out["distinct_cart_products_not_in_list"], 1)
         self.assertEqual(out["missing_product_ids_top"], ["999"])
+        self.assertEqual(out["missing_products"], [{"product_id": "999", "lines": 1}])
+
+    def test_every_missing_id_is_written(self):
+        events = [{"cart_products": [{"product_id": 1000 + i}] * (i % 3 + 1)} for i in range(60)]
+        out = check_cart_coverage(iter(events), {"1000"}, max_missing_listed=50)
+        self.assertEqual(len(out["missing_product_ids_top"]), 50)
+        self.assertEqual(len(out["missing_products"]), 59)
+        self.assertEqual(out["missing_products"][0]["lines"], 3)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "x" / "cart_missing_product_ids.csv"
+            n = write_cart_missing_ids(out["missing_products"], path)
+            rows = _read_csv(path)
+        self.assertEqual(n, 59)
+        self.assertEqual(tuple(rows[0]), ("product_id", "lines"))
+        self.assertEqual(sorted(int(r["product_id"]) for r in rows), list(range(1001, 1060)))
+        self.assertEqual(sum(int(r["lines"]) for r in rows), out["lines_not_in_product_list"])
 
 
 @unittest.skipUnless(os.environ.get("GLAMIRA_TEST_MONGO_URI"), "set GLAMIRA_TEST_MONGO_URI to run")

@@ -16,7 +16,8 @@ Product id -> URL list for the product name crawler (decision log [1.9]).
   the alphabetically first, so reruns give the same answer) and the store
   hosts ordered by number of events (crawl fallback order, decision [1.9] Q2).
 - check_cart_coverage counts checkout_success cart lines whose product is not
-  in the list (rows of fact_sales_order without a dim_product match).
+  in the list (rows of fact_sales_order without a dim_product match) and
+  returns every such product id, written to a CSV for the crawler ([1.10]).
 
 Logs and run summaries hold counts, host names and catalog product ids only.
 """
@@ -61,6 +62,7 @@ _GLAMIRA_HOST = re.compile(r"(?:[a-z0-9-]+\.)*glamira\.(?:[a-z]{2,6}|(?:co|com)\
 _CLICK_ID = r"[?&](?:fbclid|gclid|msclkid|dclid|yclid)="
 
 CSV_COLUMNS = ("product_id", "url", "url_events", "events", "hosts")
+CART_MISSING_COLUMNS = ("product_id", "lines")
 HOSTS_SEPARATOR = "|"
 
 
@@ -365,4 +367,20 @@ def check_cart_coverage(events: Iterable[Dict[str, Any]], product_ids: Set[str],
         "distinct_cart_products": len(cart_ids),
         "distinct_cart_products_not_in_list": len(missing),
         "missing_product_ids_top": [pid for pid, _ in _ordered(missing)[:max_missing_listed]],
+        # every missing id, for write_cart_missing_ids; not meant for the run summary
+        "missing_products": [{"product_id": pid, "lines": n} for pid, n in _ordered(missing)],
     }
+
+
+def write_cart_missing_ids(missing_products: Iterable[Dict[str, Any]], csv_path: Path) -> int:
+    """CSV product_id,lines (catalog ids, most lines first): extra input of the crawler."""
+    csv_path = Path(csv_path)
+    csv_path.parent.mkdir(parents=True, exist_ok=True)
+    n = 0
+    with csv_path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.writer(f)
+        writer.writerow(CART_MISSING_COLUMNS)
+        for row in missing_products:
+            writer.writerow([row["product_id"], row["lines"]])
+            n += 1
+    return n

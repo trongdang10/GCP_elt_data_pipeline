@@ -56,7 +56,7 @@ poetry install
    ~/glamira/.venv/bin/python scripts/8_build_product_urls.py --sample 100000
    ~/glamira/.venv/bin/python scripts/8_build_product_urls.py
    ```
-   Creates collection `product_urls` and `output/product_urls_full.csv` (product_id, store URL without query string, event counts, store hosts by events). A full run also counts `checkout_success` cart lines whose product is not in the list.
+   Creates collection `product_urls` and `output/product_urls_full.csv` (product_id, store URL without query string, event counts, store hosts by events). A full run also counts `checkout_success` cart lines whose product is not in the list and writes every such id to `output/cart_missing_product_ids.csv`; `--cart-check-only` does only that, against the existing `product_urls`.
 
 8) **IP location enrichment**  
    Set `BIN_PATH` in `scripts/7_process_ip_location.py` to your IP2Location BIN, then run:
@@ -65,16 +65,17 @@ poetry install
    ```
    Outputs rotated CSVs `output/ip_locations_*.csv` and upserts into Mongo `ip_locations` collection.
 
-9) **Product name crawler**  
-   Uses `output/product_id_urls.csv`, fetches product pages, parses `react_data`, falls back to slug names:
+9) **Product name crawler** (runs on the Mac, no MongoDB needed)  
+   Reads `output/1.9b/product_urls_full.csv` (+ optional cart ids from `8_build_product_urls.py --cart-check-only`) and asks the store's product data endpoint, English stores first, at 2 requests/s by default. It respects robots.txt, waits on 429, stops when it is being blocked, and can be resumed:
    ```bash
-   poetry run python scripts/10_product_name_crawler.py
+   poetry run python scripts/10_crawl_product_names.py --sample 200 --extra-ids output/1.10b/cart_missing_product_ids.csv
+   caffeinate -i poetry run python scripts/10_crawl_product_names.py --extra-ids output/1.10b/cart_missing_product_ids.csv
    ```
-   Outputs rotated CSVs `output/product_names_*.csv` with a `source` column (`react_data` or `slug`).
+   Outputs `output/1.10/product_names_<mode>.csv` (one row per product with `crawl_status`), a JSONL checkpoint and a run summary.
 
 ## Outputs
 - `output/schema_fields.txt`, `output/schema_profile.csv` — schema profiling.
 - `output/product_urls_full.csv` — product_id → store URL (no query string) and store hosts.
 - `output/ip_locations_*.csv` — enriched IP geolocation data.
-- `output/product_names_*.csv` — crawled product names from product id.
+- `output/1.10/product_names_full.csv` — one product name per product id, with crawl status and store.
 - Logs in `logs/` for crawlers and enrichment scripts.
