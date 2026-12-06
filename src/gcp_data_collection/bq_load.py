@@ -24,8 +24,11 @@ job, and a failed job writes nothing), WRITE_EMPTY by default and
 WRITE_TRUNCATE only with replace=True, summary clustered by collection.
 
 After the job the rows written and the rows in the table must equal the
-manifest; the table gets labels export_run / source and a description that
-names the run.
+manifest; the table then gets labels export_run / source and a description
+that names the run, in one tables.update. The description is not part of the
+load job: BigQuery accepts a description in a load job only when the job
+creates the table, and rejects a different one for an existing table, so a
+WRITE_TRUNCATE of a new run would fail (decision log 2.5d, T4).
 
 Cloud Function ([2.5] Q1 = B): the export uploads a source's manifest last,
 once, when the source is complete, so a new manifest object means "this
@@ -266,8 +269,8 @@ def table_labels(source: str, run_id: str) -> Dict[str, str]:
     return {"export_run": label_value(run_id), "source": label_value(source)}
 
 
-def build_job_config(spec: SourceSpec, fields: List[Dict[str, Any]], replace: bool, labels: Dict[str, str],
-                     description: str) -> Any:
+def build_job_config(spec: SourceSpec, fields: List[Dict[str, Any]], replace: bool, labels: Dict[str, str]) -> Any:
+    """Load job settings. labels are job labels; table labels and description are set after the job."""
     from google.cloud import bigquery
 
     config = bigquery.LoadJobConfig(
@@ -281,7 +284,6 @@ def build_job_config(spec: SourceSpec, fields: List[Dict[str, Any]], replace: bo
         ignore_unknown_values=False,
         labels=labels,
     )
-    config.destination_table_description = description
     if spec.clustering_fields:
         config.clustering_fields = list(spec.clustering_fields)
     if spec.skip_leading_rows:
@@ -295,12 +297,13 @@ def _seconds(start: Any, end: Any) -> Optional[float]:
 
 def run_load(client: Any, bucket: Any, project: str, dataset: str, location: str, source: str, run_id: str,
              prefix: str, schema_path: Path, replace: bool = False, check_only: bool = False,
-             create_dataset: bool = True) -> Dict[str, Any]:
+             create_dataset: bool = True, loaded_by: str = "scripts/12_load_to_bigquery.py") -> Dict[str, Any]:
     """
     Check, then load one source of one export run. Returns a summary with
     status "checked" (check_only), "ok" or "row_mismatch"; raises LoadError
     when a check fails or the job fails. create_dataset=False (Cloud
     Function) stops when the dataset is missing instead of creating it.
+    loaded_by names the caller in the table description.
     """
     check_run_id(run_id)
     if source not in SOURCE_SPECS:
@@ -350,8 +353,8 @@ def run_load(client: Any, bucket: Any, project: str, dataset: str, location: str
     labels = table_labels(source, run_id)
     description = (f"Raw {source} from export run {run_id} (gs://{bucket.name}/{prefix}/{run_id}/{source}/, "
                    f"{len(uris)} objects, {expected_rows} rows in the manifest). Loaded by "
-                   f"scripts/12_load_to_bigquery.py, decision log [2.4].")
-    config = build_job_config(spec, fields, replace, labels, description)
+                   f"gcp_data_collection.bq_load via {loaded_by}, decision log [2.4] / [2.5].")
+    config = build_job_config(spec, fields, replace, labels)
     logger.info("Loading %d object(s), %d rows in the manifest, into %s (%s)",
                 len(uris), expected_rows, table_ref, summary["write_disposition"])
     job = client.load_table_from_uri(uris, table_ref, job_config=config, location=location,
@@ -366,7 +369,8 @@ def run_load(client: Any, bucket: Any, project: str, dataset: str, location: str
 
     table = client.get_table(table_ref)
     table.labels = {**(table.labels or {}), **labels}
-    client.update_table(table, ["labels"])
+    table.description = description
+    client.update_table(table, ["labels", "description"])
 
     summary.update({
         "output_rows": job.output_rows,
@@ -471,5 +475,6 @@ def handle_manifest_event(client: Any, bucket: Any, event_bucket: str, object_na
     result["load"] = run_load(client=client, bucket=bucket, project=project, dataset=dataset, location=location,
                               source=source, run_id=run_id, prefix=prefix,
                               schema_path=Path(schema_dir) / f"{source}.json",
-                              replace=(action == "replace"), create_dataset=False)
+                              replace=(action == "replace"), create_dataset=False,
+                              loaded_by="Cloud Function bq-gcs-loader")
     return result

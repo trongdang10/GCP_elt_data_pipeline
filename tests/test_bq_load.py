@@ -118,10 +118,11 @@ class FakeDataset:
 
 
 class FakeTable:
-    def __init__(self, num_rows=0, num_bytes=0, labels=None):
+    def __init__(self, num_rows=0, num_bytes=0, labels=None, description=None):
         self.num_rows = num_rows
         self.num_bytes = num_bytes
         self.labels = labels
+        self.description = description
 
 
 class FakeJob:
@@ -148,8 +149,17 @@ class FakeJob:
         if (self._config.write_disposition == bigquery.WriteDisposition.WRITE_EMPTY
                 and table is not None and table.num_rows):
             raise Conflict("table not empty (test)")
+        # BigQuery: a load job may set a description only when it creates the table; for an existing table a
+        # different description fails the job ("does not match existing description", step 2.5d T4).
+        desc = self._config.destination_table_description
+        if table is not None and desc is not None and desc != table.description:
+            raise BadRequest("Description provided for destination table does not match existing description")
         self.output_rows = self._write_rows
-        self._client.tables[self._table_ref] = FakeTable(self._client.table_rows_after or self._write_rows, 999)
+        # A load keeps an existing table's labels and description; a new table starts without labels.
+        self._client.tables[self._table_ref] = FakeTable(
+            self._client.table_rows_after or self._write_rows, 999,
+            labels=table.labels if table is not None else None,
+            description=table.description if table is not None else desc)
         return self
 
 
@@ -387,7 +397,7 @@ class DatasetTests(unittest.TestCase):
 class JobConfigTests(unittest.TestCase):
     def config(self, source, replace=False):
         fields = load_schema(SCHEMA_DIR / f"{source}.json")
-        return build_job_config(SOURCE_SPECS[source], fields, replace, {"source": source}, "desc")
+        return build_job_config(SOURCE_SPECS[source], fields, replace, {"source": source})
 
     def test_defaults(self):
         c = self.config("summary")
@@ -400,7 +410,7 @@ class JobConfigTests(unittest.TestCase):
         self.assertEqual(c.clustering_fields, ["collection"])
         self.assertIsNone(c.skip_leading_rows)
         self.assertEqual(len(c.schema), 32)
-        self.assertEqual(c.destination_table_description, "desc")
+        self.assertIsNone(c.destination_table_description)  # set by tables.update after the job (2.5d T4)
         self.assertEqual(c.labels, {"source": "summary"})
 
     def test_replace(self):
@@ -443,12 +453,16 @@ class RunLoadTests(unittest.TestCase):
         self.assertEqual(len(call["uris"]), 2)
         self.assertEqual(call["config"].write_disposition, bigquery.WriteDisposition.WRITE_EMPTY)
         table, fields = client.updates[0]
-        self.assertEqual(fields, ["labels"])
+        self.assertEqual(fields, ["labels", "description"])
         self.assertEqual(table.labels, {"export_run": "20261206", "source": "summary"})
-        self.assertIn("20261206", call["config"].destination_table_description)
+        self.assertIn("20261206", table.description)
+        self.assertIn("scripts/12_load_to_bigquery.py", table.description)
+        self.assertIs(client.tables[f"{DS_REF}.summary"], table)
 
     def test_table_with_rows_needs_replace(self):
-        client = FakeBQ({DS_REF: FakeDataset(DS_REF, LOCATION)}, {f"{DS_REF}.summary": FakeTable(7)})
+        old = FakeTable(7, labels={"export_run": "20261205", "source": "summary"},
+                        description="Raw summary from export run 20261205 (...)")
+        client = FakeBQ({DS_REF: FakeDataset(DS_REF, LOCATION)}, {f"{DS_REF}.summary": old})
         with self.assertRaisesRegex(LoadError, "already holds 7 rows"):
             load(client, self.bucket)
         self.assertEqual(client.loads, [])
@@ -456,6 +470,17 @@ class RunLoadTests(unittest.TestCase):
         self.assertEqual(r["status"], "ok")
         self.assertEqual(r["table_rows_before"], 7)
         self.assertEqual(client.loads[0]["config"].write_disposition, bigquery.WriteDisposition.WRITE_TRUNCATE)
+        table = client.tables[f"{DS_REF}.summary"]
+        self.assertEqual(table.labels["export_run"], "20261206")
+        self.assertIn("export run 20261206", table.description)
+
+    def test_fake_rejects_a_new_description_on_an_existing_table(self):
+        """Guards the fake itself: it must fail like BigQuery did in step 2.5d T4."""
+        client = FakeBQ({DS_REF: FakeDataset(DS_REF, LOCATION)}, {f"{DS_REF}.summary": FakeTable(7, description="a")})
+        config = bigquery.LoadJobConfig(write_disposition=bigquery.WriteDisposition.WRITE_TRUNCATE)
+        config.destination_table_description = "b"
+        with self.assertRaises(BadRequest):
+            client.load_table_from_uri(["gs://x/y"], f"{DS_REF}.summary", job_config=config).result()
 
     def test_empty_existing_table_loads_without_replace(self):
         client = FakeBQ({DS_REF: FakeDataset(DS_REF, LOCATION)}, {f"{DS_REF}.summary": FakeTable(0)})
@@ -610,11 +635,18 @@ class ManifestEventTests(unittest.TestCase):
 
     def test_newer_run_replaces(self):
         make_export(self.bucket, "summary", run_id="20261207")
-        client = FakeBQ(self.ds, {f"{DS_REF}.summary": FakeTable(9, labels={"export_run": "20261206"})})
+        client = FakeBQ(self.ds, {f"{DS_REF}.summary": FakeTable(9, labels={"export_run": "20261206"},
+                                                                  description="Raw summary from export run 20261206")})
         r = event(client, self.bucket, "export/20261207/_manifests/summary.json")
         self.assertEqual(r["action"], "replace")
         self.assertEqual(client.loads[0]["config"].write_disposition, bigquery.WriteDisposition.WRITE_TRUNCATE)
         self.assertEqual(r["load"]["status"], "ok")
+        table = client.tables[f"{DS_REF}.summary"]
+        self.assertEqual(table.labels["export_run"], "20261207")
+        self.assertIn("export run 20261207", table.description)
+        self.assertIn("Cloud Function bq-gcs-loader", table.description)
+        # the same manifest again is now a skip
+        self.assertEqual(event(client, self.bucket, "export/20261207/_manifests/summary.json")["action"], "skip")
 
     def test_older_run_and_unlabeled_rows_refused(self):
         make_export(self.bucket, "summary", run_id="20261205")
@@ -626,7 +658,8 @@ class ManifestEventTests(unittest.TestCase):
 
     def test_sample_goes_to_sandbox(self):
         make_export(self.bucket, "product_names", run_id="sample-02", rows=(4,))
-        client = FakeBQ(self.ds, {f"{SB_REF}.product_names": FakeTable(3, labels={"export_run": "sample-03"})},
+        client = FakeBQ(self.ds, {f"{SB_REF}.product_names": FakeTable(3, labels={"export_run": "sample-03"},
+                                                                       description="from sample-03")},
                         write_rows=4)
         r = event(client, self.bucket, "export/sample-02/_manifests/product_names.json")
         self.assertEqual(r["action"], "replace")
