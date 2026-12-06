@@ -73,6 +73,16 @@ poetry install
    ```
    Outputs `output/1.10/product_names_<mode>.csv` (one row per product with `crawl_status`), a JSONL checkpoint and a run summary.
 
+10) **Export to GCS** (summary and ip_locations on the VM, product_names on the Mac)  
+   Pseudonymizes `email_address`, `ip`, `device_id`, `user_id_db` (and `ip_locations._id`) with HMAC-SHA256 (key in Secret Manager `pseudonym-hmac-key`, pinned version), cuts query strings from `current_url` / `referrer_url`, and writes gzip JSON Lines parts of 1,000,000 rows in `_id` order. Uploads never overwrite an existing object; rerunning the same command resumes after the last finished part:
+   ```bash
+   ~/glamira/.venv/bin/python scripts/11_export_to_gcs.py --source summary --run-id sample-01 --limit 100000 --rows-per-file 50000 --no-upload
+   ~/glamira/.venv/bin/python scripts/11_export_to_gcs.py --source summary --run-id 20261207
+   ~/glamira/.venv/bin/python scripts/11_export_to_gcs.py --source ip_locations --run-id 20261207
+   poetry run python scripts/11_export_to_gcs.py --source product_names --run-id 20261207
+   ```
+   Objects: `gs://<bucket>/export/<run_id>/<source>/part-NNNNN.jsonl.gz` (`product_names/product_names.csv`) and one manifest per source in `export/<run_id>/_manifests/` (rows, bytes, CRC32C, MD5 per part, key version, counts).
+
 ## Outputs
 - `output/schema_fields.txt`, `output/schema_profile.csv` — schema profiling.
 - `output/product_urls_full.csv` — product_id → store URL (no query string) and store hosts.

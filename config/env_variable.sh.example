@@ -14,3 +14,9 @@ export INVOKER_SA="<service-account-name>@${GCP_PROJECT_ID}.iam.gserviceaccount.
 # password from Secret Manager (secret mongo-app-password) at runtime.
 # Host, port, user and database have defaults in config/settings.py;
 # on the VM they come from config/vm_env.sh.
+
+# --- Export (step 2.3) ---
+# HMAC key for pseudonymization: 32 random bytes in Secret Manager, pinned
+# version (decision log [2.1] S5). Defaults in config/settings.py.
+# export PSEUDONYM_KEY_SECRET="pseudonym-hmac-key"
+# export PSEUDONYM_KEY_VERSION="1"

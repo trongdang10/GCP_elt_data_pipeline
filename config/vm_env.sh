@@ -25,4 +25,8 @@ export MONGO_APP_USER="glamira_app"     # pipeline user (readWrite on $MONGO_DB)
 export MONGO_ADMIN_SECRET="mongo-admin-password"
 export MONGO_APP_SECRET="mongo-app-password"
 
+# --- Export (step 2.3): HMAC key for pseudonymization, pinned version ---
+export PSEUDONYM_KEY_SECRET="pseudonym-hmac-key"
+export PSEUDONYM_KEY_VERSION="1"
+
 unset -f _metadata

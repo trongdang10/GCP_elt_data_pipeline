@@ -24,5 +24,10 @@ class Settings:
     mongo_app_user: str = os.environ.get("MONGO_APP_USER", "glamira_app")
     mongo_app_secret: str = os.environ.get("MONGO_APP_SECRET", "mongo-app-password")
 
+    # HMAC key for pseudonymization in the export (decision log [2.1] S5):
+    # 32 random bytes in Secret Manager, one pinned version for the whole project.
+    pseudonym_key_secret: str = os.environ.get("PSEUDONYM_KEY_SECRET", "pseudonym-hmac-key")
+    pseudonym_key_version: str = os.environ.get("PSEUDONYM_KEY_VERSION", "1")
+
 
 settings = Settings()
