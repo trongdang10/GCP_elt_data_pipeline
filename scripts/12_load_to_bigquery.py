@@ -1,234 +1,107 @@
 #!/usr/bin/env python3
 """
-Generic loader: load data from GCS into BigQuery raw layer.
+Load one source of an export run from GCS into the BigQuery raw layer
+(decision log [2.4], step 2.4b; module gcp_data_collection.bq_load).
 
-Supports:
-- CSV (ip_locations, product_names, ...)
-- NEWLINE_DELIMITED_JSON (Mongo exports, e.g. summary)
+    gs://<bucket>/<prefix>/<run_id>/_manifests/<source>.json   -> objects to load
+    schemas/bigquery/<source>.json                             -> table schema
+    <project>.<dataset>.<source>                               -> table
 
-Configuration:
-- Uses config.settings.Settings for project + service account key.
-- Dataset + table are passed via --table-id.
+One load job per source, from the objects in the manifest (no wildcard).
+The table must be empty or missing; --replace overwrites it (WRITE_TRUNCATE).
+Exit code 0 only when the job succeeded and the table holds exactly the rows
+of the manifest. Run summary: <output-dir>/<run_id>/<source>_load.json.
+
+Runs on the Mac with your ADC (no VM needed):
+    poetry run python scripts/12_load_to_bigquery.py --source summary --run-id 20261206 --check-only
+    poetry run python scripts/12_load_to_bigquery.py --source summary --run-id 20261206
+    poetry run python scripts/12_load_to_bigquery.py --source summary --run-id 20261206 --replace
 """
 
-from __future__ import annotations
-
 import argparse
-import json
+import logging
+import sys
+import time
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import List
 
-from google.cloud import bigquery
 from config.settings import settings
+from gcp_data_collection.bq_load import DEFAULT_DATASET, SOURCE_SPECS, LoadError, run_load
+from gcp_data_collection.ip_location import write_run_summary
 
+BASE_DIR = Path(__file__).resolve().parent.parent
+LOG_DIR = BASE_DIR / "logs"
+LOG_DIR.mkdir(parents=True, exist_ok=True)
 
-# ---------------------------
-# CLI argument definition
-# ---------------------------
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(message)s",
+    handlers=[
+        logging.FileHandler(LOG_DIR / "load_to_bigquery.log", encoding="utf-8"),
+        logging.StreamHandler(),
+    ],
+)
+
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    """
-    Configure CLI flags for flexible, reusable BigQuery load jobs.
-    """
-    parser = argparse.ArgumentParser(
-        description="Load a file or batch of files from GCS into a BigQuery table."
-    )
-
-    parser.add_argument(
-        "--gcs-uri",
-        required=True,
-        help=(
-            "GCS URI or pattern to load from, e.g. "
-            "gs://raw_glamira_data/output/product_names_v2_final.csv "
-            "or gs://raw_glamira_data/mongo/summary/*.jsonl"
-        ),
-    )
-
-    parser.add_argument(
-        "--table-id",
-        required=True,
-        help=(
-            "Target BigQuery table. "
-            "Examples: glamira_raw.product_names or project.dataset.table"
-        ),
-    )
-
-    parser.add_argument(
-        "--source-format",
-        required=True,
-        choices=["csv", "jsonl"],
-        help="Input format: 'csv' for CSV, 'jsonl' for NEWLINE_DELIMITED_JSON.",
-    )
-
-    parser.add_argument(
-        "--schema-path",
-        default=None,
-        help=(
-            "Optional path to schema JSON file. "
-            "Required for nested/repeated JSONL (e.g. summary). "
-            "If omitted for CSV, you can use --autodetect."
-        ),
-    )
-
-    parser.add_argument(
-        "--autodetect",
-        action="store_true",
-        help="Enable schema autodetect (typically for simple CSV).",
-    )
-
-    parser.add_argument(
-        "--skip-leading-rows",
-        type=int,
-        default=1,
-        help="Number of header rows to skip for CSV (default: 1). Ignored for JSONL.",
-    )
-
-    parser.add_argument(
-        "--write-disposition",
-        default="WRITE_APPEND",
-        choices=["WRITE_APPEND", "WRITE_TRUNCATE", "WRITE_EMPTY"],
-        help="Write disposition for the load job (default: WRITE_APPEND).",
-    )
-
+    parser = argparse.ArgumentParser(description="Load one source of an export run from GCS into BigQuery.")
+    parser.add_argument("--source", required=True, choices=sorted(SOURCE_SPECS))
+    parser.add_argument("--run-id", required=True, help="Export run to load, e.g. 20261206 or sample-01.")
+    parser.add_argument("--dataset", default=DEFAULT_DATASET, help=f"Target dataset. Default: {DEFAULT_DATASET}")
+    parser.add_argument("--location", default=settings.gcp_region,
+                        help=f"Dataset location; an existing dataset elsewhere stops the load. "
+                             f"Default: GCP_REGION ({settings.gcp_region})")
+    parser.add_argument("--prefix", default="export", help="Top folder of the export in the bucket. Default: export")
+    parser.add_argument("--schema-dir", default=str(BASE_DIR / "schemas" / "bigquery"),
+                        help="Directory with <source>.json schema files.")
+    parser.add_argument("--output-dir", default=str(BASE_DIR / "output" / "2.4"),
+                        help="Directory for run summaries.")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--replace", action="store_true",
+                      help="Overwrite a table that already holds rows (WRITE_TRUNCATE).")
+    mode.add_argument("--check-only", action="store_true",
+                      help="Check manifest, objects, schema, dataset and table; create and load nothing.")
     return parser
 
 
-# ---------------------------
-# Schema JSON loader
-# ---------------------------
+def run() -> int:
+    args = build_arg_parser().parse_args()
+    from google.cloud import bigquery, storage
 
-def load_schema_from_json(schema_path: Path) -> List[bigquery.SchemaField]:
-    """
-    Read a nested BigQuery schema specification from a JSON file and
-    convert it into a list of SchemaField objects (recursive).
+    bq_client = bigquery.Client(project=settings.gcp_project_id, location=args.location)
+    bucket = storage.Client(project=settings.gcp_project_id).bucket(settings.gcs_raw_bucket)
 
-    Expected JSON format:
-    [
-      {
-        "name": "...",
-        "type": "...",
-        "mode": "NULLABLE" | "REPEATED" | "REQUIRED",
-        "fields": [ ... nested fields ... ]  # optional
-      },
-      ...
-    ]
-    """
-    with schema_path.open("r", encoding="utf-8") as f:
-        raw_fields = json.load(f)
-
-    def to_schema_field(fdef: dict) -> bigquery.SchemaField:
-        sub_fields_def = fdef.get("fields", [])
-        sub_fields = [to_schema_field(sf) for sf in sub_fields_def]
-
-        return bigquery.SchemaField(
-            name=fdef["name"],
-            field_type=fdef["type"],
-            mode=fdef.get("mode", "NULLABLE"),
-            fields=sub_fields,
+    start = time.monotonic()
+    started_at = datetime.now(timezone.utc).replace(microsecond=0)
+    logging.info("Starting load: source=%s run_id=%s dataset=%s location=%s replace=%s check_only=%s",
+                 args.source, args.run_id, args.dataset, args.location, args.replace, args.check_only)
+    try:
+        summary = run_load(
+            client=bq_client,
+            bucket=bucket,
+            project=settings.gcp_project_id,
+            dataset=args.dataset,
+            location=args.location,
+            source=args.source,
+            run_id=args.run_id,
+            prefix=args.prefix,
+            schema_path=Path(args.schema_dir) / f"{args.source}.json",
+            replace=args.replace,
+            check_only=args.check_only,
         )
+    except (LoadError, ValueError) as exc:
+        logging.error("Stopped: %s", exc)
+        return 1
 
-    return [to_schema_field(f) for f in raw_fields]
-
-
-# ---------------------------
-# Source format + job config
-# ---------------------------
-
-def build_load_job_config(
-    args: argparse.Namespace,
-    schema: List[bigquery.SchemaField] | None,
-) -> bigquery.LoadJobConfig:
-    """
-    Construct a BigQuery LoadJobConfig based on CLI args and optional schema.
-    """
-    # Map simple string flag to BigQuery SourceFormat
-    if args.source_format == "csv":
-        source_format = bigquery.SourceFormat.CSV
-    elif args.source_format == "jsonl":
-        source_format = bigquery.SourceFormat.NEWLINE_DELIMITED_JSON
-    else:
-        raise ValueError(f"Unsupported source_format: {args.source_format}")
-
-    job_config = bigquery.LoadJobConfig(
-        source_format=source_format,
-        write_disposition=getattr(
-            bigquery.WriteDisposition, args.write_disposition),
-        autodetect=args.autodetect,
-    )
-
-    # Attach schema if provided (autodetect can be False or True, schema wins)
-    if schema is not None:
-        job_config.schema = schema
-
-    # CSV-specific options
-    if source_format == bigquery.SourceFormat.CSV:
-        job_config.skip_leading_rows = args.skip_leading_rows
-
-    return job_config
-
-
-# ---------------------------
-# Main orchestration
-# ---------------------------
-
-def main() -> None:
-    """
-    High-level orchestration:
-    - Parse CLI args
-    - Resolve table_id with project
-    - Load optional schema
-    - Submit BigQuery load job and wait for completion
-    """
-    parser = build_arg_parser()
-    args = parser.parse_args()
-
-    # Resolve schema if schema_path is provided
-    schema = None
-    if args.schema_path:
-        schema_path = Path(args.schema_path)
-        if not schema_path.is_file():
-            raise FileNotFoundError(f"Schema file not found: {schema_path}")
-        schema = load_schema_from_json(schema_path)
-
-    # Build a BigQuery client using Application Default Credentials (ADC)
-    client = bigquery.Client(project=settings.gcp_project_id)
-
-    # Normalize table_id to fully-qualified form: project.dataset.table
-    raw_table_id = args.table_id
-    if raw_table_id.count(".") == 0:
-        # Only table name given -> assume dataset=glamira_raw
-        table_id = f"{settings.gcp_project_id}.glamira_raw.{raw_table_id}"
-    elif raw_table_id.count(".") == 1:
-        # dataset.table -> prefix project
-        table_id = f"{settings.gcp_project_id}.{raw_table_id}"
-    else:
-        # project.dataset.table -> use as-is
-        table_id = raw_table_id
-
-    job_config = build_load_job_config(args, schema)
-
-    print(f"Starting load job from {args.gcs_uri} into {table_id} ...")
-    print(f"  source_format      = {args.source_format}")
-    print(f"  autodetect         = {args.autodetect}")
-    print(f"  write_disposition  = {args.write_disposition}")
-    if args.source_format == "csv":
-        print(f"  skip_leading_rows  = {args.skip_leading_rows}")
-    if args.schema_path:
-        print(f"  schema_path        = {args.schema_path}")
-
-    load_job = client.load_table_from_uri(
-        args.gcs_uri,
-        table_id,
-        job_config=job_config,
-    )
-
-    result = load_job.result()  # Block until completion
-    destination_table = client.get_table(table_id)
-
-    print(f"Load job completed: {load_job.job_id}")
-    print(f"  output_rows = {result.output_rows}")
-    print(f"  table_rows  = {destination_table.num_rows}")
+    summary["started_at_utc"] = started_at.isoformat()
+    summary["duration_s"] = round(time.monotonic() - start, 2)
+    name = f"{args.source}_check.json" if args.check_only else f"{args.source}_load.json"
+    path = write_run_summary(summary, Path(args.output_dir) / args.run_id / name)
+    logging.info("Done: status=%s manifest_rows=%s table_rows=%s in %.1f s; wrote %s",
+                 summary["status"], summary["manifest_rows"], summary.get("table_rows"),
+                 summary["duration_s"], path)
+    return 0 if summary["status"] in ("ok", "checked") else 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(run())

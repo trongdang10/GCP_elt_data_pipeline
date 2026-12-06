@@ -1,0 +1,18 @@
+[
+  {"name": "product_id", "type": "STRING", "mode": "NULLABLE"},
+  {"name": "product_name", "type": "STRING", "mode": "NULLABLE"},
+  {"name": "sku", "type": "STRING", "mode": "NULLABLE"},
+  {"name": "product_type", "type": "STRING", "mode": "NULLABLE"},
+  {"name": "type_id", "type": "STRING", "mode": "NULLABLE"},
+  {"name": "category_name", "type": "STRING", "mode": "NULLABLE"},
+  {"name": "collection", "type": "STRING", "mode": "NULLABLE"},
+  {"name": "gender", "type": "STRING", "mode": "NULLABLE"},
+  {"name": "store_code", "type": "STRING", "mode": "NULLABLE"},
+  {"name": "crawl_status", "type": "STRING", "mode": "NULLABLE"},
+  {"name": "http_status", "type": "INT64", "mode": "NULLABLE"},
+  {"name": "store_host", "type": "STRING", "mode": "NULLABLE"},
+  {"name": "stores_tried", "type": "INT64", "mode": "NULLABLE"},
+  {"name": "attempts", "type": "INT64", "mode": "NULLABLE"},
+  {"name": "source", "type": "STRING", "mode": "NULLABLE"},
+  {"name": "crawled_at_utc", "type": "TIMESTAMP", "mode": "NULLABLE"}
+]
