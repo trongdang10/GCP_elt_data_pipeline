@@ -1,6 +1,6 @@
-# Data Dictionary: MongoDB database `glamira`
+# Data Dictionary: MongoDB database `glamira` and BigQuery raw layer `glamira_raw`
 
-Tracking data of the Glamira jewellery web shops and the data derived from it in Phase 1. This dictionary describes every field and the issues to handle in the BigQuery raw layer (Phase 2) and in dbt (Phase 3).
+Tracking data of the Glamira jewellery web shops and the data derived from it in Phase 1. This dictionary describes every field as stored in MongoDB (§1–§8), how it looks in the BigQuery raw layer after the Phase 2 export and load (§6, §9), and the issues to handle in dbt (Phase 3).
 
 | Collection | Records | Content | Produced by | Sections |
 |---|---:|---|---|---|
@@ -8,9 +8,11 @@ Tracking data of the Glamira jewellery web shops and the data derived from it in
 | `ip_locations` | 3,239,628 | Country, region and city of each distinct `summary.ip` | IP lookup, `scripts/7_process_ip_location.py` | §7 |
 | `product_names` (CSV file, not in MongoDB) | 19,511 | Current catalog name and attributes of each product id | Crawler, `scripts/10_crawl_product_names.py` | §8 |
 
+In BigQuery the three sources are the tables `glamira_raw.summary`, `glamira_raw.ip_locations` and `glamira_raw.product_names`, with the same rows; personal fields are pseudonymized (§6) and some types differ from MongoDB (§9).
+
 Joins:
 
-- `summary.ip = ip_locations._id` (many events to one IP).
+- `summary.ip = ip_locations._id` (many events to one IP). In BigQuery both sides hold the same pseudonym, so the join still matches every event with an IP (§9.3).
 - `summary.product_id = product_names.product_id` (both strings), and `CAST(cart_products.product_id AS STRING) = product_names.product_id` (the cart field is an int).
 
 ## 1. `summary`: overview
@@ -84,10 +86,10 @@ Fields present in every event type (not repeated below): `_id`, `api_version`, `
 
 | Field | BSON type | Present | Non-null | Appears in | Meaning | Confidence | Format / example | Sensitivity | Notes for Phase 2/3 |
 |---|---|---:|---:|---|---|---|---|---|---|
-| `device_id` | string | 100% | 100% | all 27 | Identifier of the browser / device. | inferred | opaque string (values not shown); 7,691,556 distinct; up to 20,902 events per value | **personal data** (online identifier) | Pseudonymize before marts. |
-| `user_id_db` | string | 100% | 100% | all 27 | Customer account id in the shop database. | inferred | string (values not shown); **95.2% empty string** (not logged in); 31,127 distinct non-empty | **personal data** | Treat `''` as NULL; pseudonymize before marts. |
-| `email_address` | string (+ null) | 100% | >99.99% | all 27 | E-mail address of the visitor. | inferred | string (values not shown); null in 397 records | **personal data** | Share of empty strings not measured. Never expose in marts. |
-| `ip` | string | 100% | 100% | all 27 | IP address of the visitor. | confirmed | IPv4 dotted string (values not shown); 3,239,628 distinct, of which 1,474 IPv6 and 1 the text `unknown` (6 records); one IP has 63,448 events | **personal data** (GDPR) | Join key to `ip_locations._id` (§7). Treat `unknown` as NULL. Pseudonymize after the join, or with the same key on both sides. Very frequent IPs: possible bots / proxies. |
+| `device_id` | string | 100% | 100% | all 27 | Identifier of the browser / device. | inferred | opaque string (values not shown); 7,691,556 distinct; up to 20,902 events per value | **personal data** (online identifier) | Pseudonymized in the Phase 2 export (§6). |
+| `user_id_db` | string | 100% | 100% | all 27 | Customer account id in the shop database. | inferred | string (values not shown); **95.2% empty string** (not logged in); 31,127 distinct non-empty | **personal data** | `''` → NULL and pseudonymized in the Phase 2 export (§6): 39,440,191 NULL in BigQuery. |
+| `email_address` | string (+ null) | 100% | >99.99% | all 27 | E-mail address of the visitor. | inferred | string (values not shown); null in 397 records; **empty or null in 39,443,921 records (95.20%)** (counted in the Phase 2 export) | **personal data** | `''` → NULL and pseudonymized in the Phase 2 export (§6). Never expose in marts. |
+| `ip` | string | 100% | 100% | all 27 | IP address of the visitor. | confirmed | IPv4 dotted string (values not shown); 3,239,628 distinct, of which 1,474 IPv6 and 1 the text `unknown` (6 records); one IP has 63,448 events | **personal data** (GDPR) | Join key to `ip_locations._id` (§7). `unknown` → NULL and pseudonymized with the same key and label as `ip_locations._id` in the Phase 2 export (§6), so the join still works. Very frequent IPs: possible bots / proxies. |
 | `user_agent` | string | 100% | 100% | all 27 | Browser user-agent string. | confirmed | e.g. `Mozilla/5.0 (iPhone; CPU iPhone OS 13_4_1 like Mac OS X) …` | quasi-identifier | Parse into device / OS / browser if needed. |
 | `resolution` | string (+ null) | 100% | >99.99% | all 27 | Screen resolution of the device. | confirmed | `<width>x<height>`, e.g. `375x667` | — | — |
 | `store_id` | string | 100% | 100% | all 27 | Id of the country shop (glamira.de, glamira.fr, …). | inferred | integer as string, e.g. `6`, `12`, `50` | — | Map to a store / country dimension; mapping table not in the data. |
@@ -96,11 +98,11 @@ Fields present in every event type (not repeated below): `_id`, `api_version`, `
 
 | Field | BSON type | Present | Non-null | Appears in | Meaning | Confidence | Format / example | Sensitivity | Notes for Phase 2/3 |
 |---|---|---:|---:|---|---|---|---|---|---|
-| `current_url` | string | 100% | 100% | all 27 | URL of the page where the event happened. | confirmed | e.g. `https://www.glamira.fr/glamira-bagues-cool-breeze.html` | may hold personal data in the query string | Source of product URLs for crawling product names (Phase 1 step 6). Query strings were stripped in profiling outputs. |
-| `referrer_url` | string | 100% | 100% | all 27 | URL of the previous page. | inferred | site URL, external URL (e.g. `https://www.paypal.com/…`) or empty | may hold personal data in the query string | Used with `viewing_product_id` for `product_view_all_recommend_clicked` (Phase 1 step 6). |
+| `current_url` | string | 100% | 100% | all 27 | URL of the page where the event happened. | confirmed | e.g. `https://www.glamira.fr/glamira-bagues-cool-breeze.html` | may hold personal data in the query string | Source of product URLs for crawling product names (Phase 1 step 6). Query string and fragment removed in the Phase 2 export (30,014,128 values, 72.4%). |
+| `referrer_url` | string | 100% | 100% | all 27 | URL of the previous page. | inferred | site URL, external URL (e.g. `https://www.paypal.com/…`) or empty | may hold personal data in the query string | Used with `viewing_product_id` for `product_view_all_recommend_clicked` (Phase 1 step 6). Query string and fragment removed in the Phase 2 export (11,097,917 values, 26.8%); 92 values still contain an IPv4-like text. |
 | `collect_id` | string | 29.07% | 29.07% | 4 event types (§2) | Id of the product collection / category shown on a listing page. | inferred | integer as string, e.g. `4380`; can be empty | — | Listing events only. |
 | `cat_id` | string (+ null) | 29.07% | <0.01% | 4 event types (§2) | Category id. | inferred | integer as string, e.g. `455`; **null in all but 258 records** | — | Practically empty: drop or keep only for completeness. |
-| `key_search` | string (+ null) | 0.58% | 0.18% | `search_box_action` | Text typed in the site search box. | inferred | free text (values not shown); null in 68.4% of `search_box_action` records | **may contain personal data** (free text) | Do not expose raw values; aggregate or drop. |
+| `key_search` | string (+ null) | 0.58% | 0.18% | `search_box_action` | Text typed in the site search box. | inferred | free text (values not shown); null in 68.4% of `search_box_action` records | **may contain personal data** (free text) | Do not expose raw values; aggregate or drop. Phase 2 export scan: 0 e-mail-like and 0 IPv4-like values. |
 
 ### Product and product options
 
@@ -108,7 +110,7 @@ Fields present in every event type (not repeated below): `_id`, `api_version`, `
 |---|---|---:|---:|---|---|---|---|---|---|
 | `product_id` | string | 53.68% | 53.68% | 6 event types (§2) | Catalog id of the product. | confirmed | integer as **string**, e.g. `89592`; 19,417 distinct in the 6 product events of step 6 | — | Natural key of `dim_product`; `cart_products.product_id` is **int** → cast one side before joining. |
 | `viewing_product_id` | string | 4.80% | 4.80% | 4 event types (§2) | Product shown on the page when a recommendation event fires. | inferred | integer as string, e.g. `102107` | — | Fallback for `product_id` in step 6 (all 3,816 values in `product_view_all_recommend_clicked` are among the 19,417 product ids). |
-| `option` | array / object | 82.79% | 82.79% | 10 event types (§2) | Product options. **Array** of `{option_id, option_label, value_id, value_label, quality, quality_label}` on product and add-to-cart events; **object** of filter values on listing / sorting / view-all events. | confirmed | see §4 | — | Two shapes under one name: model as two separate structures. |
+| `option` | array / object | 82.79% | 82.79% | 10 event types (§2) | Product options. **Array** of `{option_id, option_label, value_id, value_label, quality, quality_label}` on product and add-to-cart events; **object** of filter values on listing / sorting / view-all events. | confirmed | see §4 | — | Two shapes under one name: model as two separate structures. In BigQuery one `JSON` column (§9.2). |
 | `option.option_id` | string | 52.90% | 52.90% | 4 event types (§2) | Id of an option type chosen on the product page. | inferred | integer as string, e.g. `105683` | — | — |
 | `option.option_label` | string | 53.34% | 53.34% | 4 event types (§2) | Name of the option type. | confirmed | e.g. `alloy`, `diamond`, `pear` | — | — |
 | `option.value_id` | string | 53.34% | 53.34% | 4 event types (§2) | Id of the chosen option value. | inferred | integer as string, e.g. `765253` | — | — |
@@ -133,13 +135,13 @@ Fields present in every event type (not repeated below): `_id`, `api_version`, `
 | `price` | string (+ null) | 0.45% | 0.45% | `add_to_cart_action` | Price of the product added to the cart. | inferred | string with **mixed number formats**: `1 278,00`, `364,00`, `1 099,00` | — | Parse per store locale into DECIMAL(18,2); null in 1,311 records. |
 | `currency` | string (+ null) | 0.45% | 0.45% | `add_to_cart_action` | Currency of `price`. | confirmed | **symbol**, not ISO code: `€`, `zł`, `kr` | — | Map symbols to ISO 4217; `kr` is ambiguous (SEK / NOK / DKK) → resolve with `store_id`. |
 | `is_paypal` | bool (+ null) | 0.45% | <0.01% | `add_to_cart_action` | Whether PayPal was involved (add-to-cart events). | inferred | bool in 1,309 records (only `true` seen in examples), otherwise null | — | Meaning unclear; low value for analysis. |
-| `order_id` | string / int / double | 0.28% | 0.28% | `checkout`, `checkout_success` | Order number. | inferred | integer-like number (values not shown); **string** in `checkout` (can be empty), **int / double** in `checkout_success` | record identifier | Cast to INT64 in `fact_sales_order`; check doubles have no fraction. |
+| `order_id` | string / int / double | 0.28% | 0.28% | `checkout`, `checkout_success` | Order number. | inferred | integer-like number (values not shown); **string** in `checkout` (can be empty), **int / double** in `checkout_success` | record identifier | In BigQuery `STRING`: 88,540 empty strings; the 9,963 doubles read `….0` (no fraction, no exponent). `NULLIF(order_id, '')`, then cast via FLOAT64 to INT64 in `fact_sales_order`. |
 | `cart_products` | array | 1.10% | 1.10% | `checkout`, `checkout_success`, `view_shopping_cart` | Products in the cart. | confirmed | array of objects | — | Unnest: one row per product line in `fact_sales_order`. |
 | `cart_products.product_id` | int | 0.88% | 0.88% | `checkout`, `checkout_success`, `view_shopping_cart` | Catalog id of the product in the cart. | confirmed | **int**, e.g. `103324` | — | Type differs from `product_id` (string). |
 | `cart_products.amount` | int | 0.28% | 0.28% | `checkout`, `checkout_success` | Quantity of the product line. | inferred | int, e.g. `1`, `2` | — | Only in `checkout` and `checkout_success`. |
 | `cart_products.price` | string | 0.06% | 0.06% | `checkout_success` | Unit price of the product line. | inferred | string, **mixed formats**: `880.00`, `343,00` | — | Only in `checkout_success`. Parse into DECIMAL(18,2). |
 | `cart_products.currency` | string | 0.06% | 0.06% | `checkout_success` | Currency of the product line. | confirmed | symbol: `£`, `€`, `CHF` | — | Only in `checkout_success`. Map to ISO 4217. |
-| `cart_products.option` | array / string | 0.88% | 0.88% | `checkout`, `checkout_success`, `view_shopping_cart` | Options of the product line. | confirmed | array of `{option_id, option_label, value_id, value_label}`, or a string (148,509 values) | — | String values probably empty (to verify): treat as no options. |
+| `cart_products.option` | array / string | 0.88% | 0.88% | `checkout`, `checkout_success`, `view_shopping_cart` | Options of the product line. | confirmed | array of `{option_id, option_label, value_id, value_label}`, or a string (148,509 values) | — | String values are **always empty** (148,509 / 148,509, checked in BigQuery): treat as no options. |
 | `cart_products.option.option_id` | int | 0.86% | 0.86% | `checkout`, `checkout_success`, `view_shopping_cart` | Option type id. | inferred | **int**, e.g. `261151` | — | Int here, string in `option`. |
 | `cart_products.option.option_label` | string | 0.86% | 0.86% | `checkout`, `checkout_success`, `view_shopping_cart` | Option type name. | confirmed | e.g. `diamond`, `alloy` | — | — |
 | `cart_products.option.value_id` | int | 0.86% | 0.86% | `checkout`, `checkout_success`, `view_shopping_cart` | Option value id. | inferred | **int**, e.g. `2166253` | — | Int here, string in `option`. |
@@ -154,7 +156,7 @@ Fields present in every event type (not repeated below): `_id`, `api_version`, `
 | `recommendation_product_id` | string (+ null) | 0.59% | 0.53% | 5 event types (§2) | Product id of the clicked / shown recommendation. | inferred | integer as string, e.g. `96459` | — | Always null in `listing_page_recommendation_clicked`. |
 | `recommendation_clicked_position` | int (+ null) | 0.49% | 0.43% | `listing_page_recommendation_clicked`, `product_detail_recommendation_clicked` | Position of the clicked recommendation. | inferred | int, e.g. `0` | — | Always null in `listing_page_recommendation_clicked`. |
 | `recommendation_product_position` | int / string (+ null) | 0.09% | 0.09% | `landing_page_recommendation_clicked`, `product_view_all_recommend_clicked`, `sorting_relevance_click_action` | Position of the recommended product. | inferred | **int** in `landing_page_recommendation_clicked`, **string** in 2 other events (e.g. `70`) | — | Cast to INT64; string values in `product_view_all_recommend_clicked` had no non-empty example. |
-| `utm_source` | bool / string (+ null) | 26.42% | 26.41% | `view_product_detail` | Campaign source. | inferred | **bool `false`** (no campaign) in 99.2%, otherwise string, e.g. `criteo`, `recommendation` | — | `false` → NULL; `view_product_detail` only. |
+| `utm_source` | bool / string (+ null) | 26.42% | 26.41% | `view_product_detail` | Campaign source. | inferred | **bool `false`** (no campaign) in 99.2%, otherwise string, e.g. `criteo`, `recommendation` | — | `false` → NULL; `view_product_detail` only. In BigQuery (`STRING`) the bool reads as the text `false`. |
 | `utm_medium` | bool / string (+ null) | 26.42% | 26.41% | `view_product_detail` | Campaign medium. | inferred | **bool `false`** in 99.2%, otherwise string, e.g. `retargeting`, `autocomplete` | — | Same as `utm_source`. |
 
 ## 4. `summary`: nested structures
@@ -188,27 +190,31 @@ cart_products[]
 | 3 | Prices stored as text in several number formats | `1 278,00`, `364,00`, `880.00`, `2,496.00` | Parse per store locale into DECIMAL(18,2); test no row fails to parse |
 | 4 | Currency stored as symbols | `€`, `£`, `zł`, `kr`, `CHF` | Map to ISO 4217; resolve `kr` with `store_id` |
 | 5 | Booleans stored as text | `show_recommendation` = `"true"` / `"false"` | Cast to BOOL |
-| 6 | Empty strings instead of NULL | `user_id_db` empty in 39,440,191 records (95.2%); many `option.*` values empty | `NULLIF(x, '')` in staging |
+| 6 | Empty strings instead of NULL | `user_id_db` empty in 39,440,191 records (95.2%); `email_address` empty or null in 39,443,921 (95.2%); `checkout` / `checkout_success` `order_id` empty in 88,540; many `option.*` values empty | Already NULL in BigQuery for the 4 pseudonymized fields (§6); `NULLIF(x, '')` in staging for the others |
 | 7 | Mostly empty fields | `cat_id` non-null in 258 of the 12,043,106 records that have it | Drop or document as unused |
 | 8 | Field names that need renaming | `option.category id` (space), `option.Kollektion` (capital letter) | Rename on load |
 | 9 | Very frequent visitors | one IP has 63,448 events; one `device_id` has 20,902 | Investigate bots before traffic metrics |
 | 10 | No index on `collection` | every filter by event type is a full collection scan | Irrelevant after loading to BigQuery (partition / cluster there) |
-| 11 | Placeholder text instead of a missing IP | `ip` = `unknown` in 6 records (5 `view_listing_page`, 1 `view_product_detail`); `lookup_status = invalid` in §7 | Treat as NULL in staging |
+| 11 | Placeholder text instead of a missing IP | `ip` = `unknown` in 6 records (5 `view_listing_page`, 1 `view_product_detail`); `lookup_status = invalid` in §7 | Already NULL in BigQuery (Phase 2 export) |
 
 ## 6. Sensitive fields (both collections)
 
-| Field | Category | Planned handling |
+The Phase 2 export (`scripts/11_export_to_gcs.py`, commit `8c4abbe`, run `20261206`) pseudonymized the personal fields on the VM, before any file left it: raw e-mail addresses, IP addresses, device ids and user ids are **not** in GCS or BigQuery. They remain only in MongoDB on the VM and in the original dump (decision log [2.0a], [2.1]).
+
+| Field | Category | Handling |
 |---|---|---|
-| `email_address` | personal data | Not exposed beyond the raw layer; pseudonymize with keyed HMAC-SHA256 (planned) |
-| `ip` | personal data (GDPR) | Used for IP location, then pseudonymized (planned) |
-| `ip_locations._id` (CSV column `ip`) | personal data (GDPR): the same IP addresses as `summary.ip` | Raw layer only; CSV stays on the VM until the Phase 2 export; pseudonymize with the same key as `summary.ip` (planned) |
+| `email_address` | personal data | **Pseudonymized** (label `email`); lower-cased and trimmed first; empty / null → NULL. 1,988,552 pseudonyms, 39,443,921 NULL |
+| `ip` | personal data (GDPR) | **Pseudonymized** (label `ip`); canonical form first (`ipaddress`); `unknown` → NULL. 41,432,467 pseudonyms, 6 NULL |
+| `ip_locations._id` | personal data (GDPR): the same IP addresses as `summary.ip` | **Pseudonymized with the same key, label and normalization as `summary.ip`**, so the join works (§9.3). The CSV with raw IPs (`output/ip_locations_full.csv`) stays on the VM and was not uploaded |
 | `ip_locations.city`, `region`, `country_*` | location derived from the IP: personal data once joined to a visitor or event | In marts only as aggregates (counts per country / region / city), never next to a visitor identifier |
-| `device_id` | personal data (online identifier) | Pseudonymize (planned) |
-| `user_id_db` | personal data | Pseudonymize (planned) |
-| `key_search` | free text, may contain personal data | Not exposed raw; aggregate or drop |
-| `user_agent` | quasi-identifier | Keep parsed attributes (device, OS, browser) only in marts |
-| `order_id`, `_id` | record identifiers | Values not published in documentation |
-| `current_url`, `referrer_url` | query strings may contain personal data | Strip query strings where not needed |
+| `device_id` | personal data (online identifier) | **Pseudonymized** (label `device_id`), value as it is. 41,432,473 pseudonyms |
+| `user_id_db` | personal data | **Pseudonymized** (label `user_id_db`); empty → NULL. 1,992,282 pseudonyms, 39,440,191 NULL |
+| `key_search` | free text, may contain personal data | Exported as it is; scan found 0 e-mail-like and 0 IPv4-like values. Not exposed raw in marts; aggregate or drop |
+| `user_agent` | quasi-identifier | Exported as it is; keep parsed attributes (device, OS, browser) only in marts |
+| `order_id`, `_id` | record identifiers | Exported as they are; values not published in documentation |
+| `current_url`, `referrer_url` | query strings may contain personal data | **Query string and fragment removed** in the export; 92 `referrer_url` values still contain an IPv4-like text (to check in Phase 2 step 2.6) |
+
+**Pseudonym.** HMAC-SHA256 with a 32-byte key kept in Secret Manager (`pseudonym-hmac-key`, version 1, one version for the whole project), input = field label + byte `0x00` + normalized value, written as 64 lowercase hex characters. The label makes the same text in two fields give two different pseudonyms; `summary.ip` and `ip_locations._id` share the label `ip` on purpose. Missing values stay NULL, so they never turn into one shared pseudonym. Without the key a pseudonym cannot be reversed by trying all IPv4 addresses or a list of e-mails; **with the key it can**, so pseudonymized data is still personal data (GDPR) and the raw layer stays restricted.
 
 `product_names` (§8) holds public catalog data only and no personal data.
 
@@ -220,7 +226,7 @@ A dbt test will check that no e-mail address or IPv4 address reaches the mart la
 
 | Item | Value |
 |---|---|
-| Source | MongoDB 8.0.38, database `glamira`, collection `ip_locations`; same rows in `output/ip_locations_full.csv` on the VM (kept there until the Phase 2 export) |
+| Source | MongoDB 8.0.38, database `glamira`, collection `ip_locations`; same rows in `output/ip_locations_full.csv` on the VM (raw IPs: kept on the VM, not uploaded). BigQuery `glamira_raw.ip_locations` comes from MongoDB through the Phase 2 export, with `_id` pseudonymized (§6, §9) |
 | Records | **3,239,628**: one per distinct value of `summary.ip` (all 41,432,473 events covered) |
 | Fields | 8 in MongoDB, 6 columns in the CSV (§7.2) |
 | Lookup source | IP2Location DB3 BIN dated **2016-11-29**: 8,891,452 IPv4 ranges, **0 IPv6 ranges**, no coordinates |
@@ -246,6 +252,8 @@ A dbt test will check that no e-mail address or IPv4 address reaches the mart la
 There is no `latitude` / `longitude`: the DB3 edition has no coordinates (the first run had the placeholder text "This parameter is unavailable…" in these two columns for every record, so they were dropped). Dashboards map by country / region / city name.
 
 **CSV vs MongoDB.** In the CSV, NULL is written as an empty field, the key column is named `ip`, and `lookup_at` / `source` are absent. Whether a load turns empty fields into NULL depends on its CSV options (`null_marker`, quoting): check it on the loaded table, and apply `NULLIF(x, '')` in staging so the result is the same either way.
+
+**In BigQuery.** `glamira_raw.ip_locations` is loaded from the MongoDB collection as JSON Lines, not from the CSV: all 8 fields, `_id` holds the pseudonym of the IP (3,239,627 distinct + 1 NULL for `unknown`), `lookup_at` is a `TIMESTAMP`. Rename `_id` in staging (e.g. `ip_pseudonym`).
 
 ### 7.3 `lookup_status` values
 
@@ -290,7 +298,7 @@ Location data: **IP2Location** DB3 (IP-COUNTRY-REGION-CITY), version 2016-11-29,
 
 ### 8.2 Columns
 
-All columns are text in the CSV; an empty field means NULL.
+All columns are text in the CSV; an empty field means NULL. In BigQuery `glamira_raw.product_names` empty fields are loaded as NULL (checked: `category_name` 19,269 NULL, 0 empty strings); `http_status`, `stores_tried`, `attempts` are `INT64`, `crawled_at_utc` is `TIMESTAMP`, the other columns `STRING`.
 
 | Column | Empty when | Meaning | Format / example | Notes for Phase 2/3 |
 |---|---|---|---|---|
@@ -349,3 +357,55 @@ The first run (old crawler, about 173 requests per second, non-200 answers count
 | Named in the first run, `not_found` now | 1 (`102315`) |
 
 Product names change over time, so a name belongs with its `crawled_at_utc`. Names of 2026 are used for events of 2020: for analysis by product this is acceptable (the `sku` is stable), but a dashboard should not present them as the names shown to visitors in 2020.
+
+## 9. BigQuery raw layer: `glamira_raw`
+
+### 9.1 Overview
+
+| Item | Value |
+|---|---|
+| Dataset | `glamira-elt-2026.glamira_raw`, location `europe-west1` (same region as the GCS bucket; every dbt dataset must use the same location) |
+| Source | GCS `export/20261206/`: one manifest per source lists every object with rows, bytes and CRC32C |
+| Loaded | 2026-12-06 by `scripts/12_load_to_bigquery.py` (commit `e871f18`): one load job per source from the objects of the manifest (no wildcard), declared schema (no autodetect), `max_bad_records = 0`, unknown fields rejected, `WRITE_EMPTY` |
+| Lineage | Table labels `export_run = 20261206` and `source`; the table description names the export run |
+| Access | Dataset-level defaults only (project owners / writers / readers and the creator); no public access. Dashboards should read marts, not this dataset |
+
+| Table | Rows (= manifest = source) | Logical size | Clustering | Schema file |
+|---|---:|---:|---|---|
+| `summary` | 41,432,473 | 22,619,124,333 bytes (21.07 GiB; 546 bytes per row) | `collection` | `schemas/bigquery/summary.json` |
+| `ip_locations` | 3,239,628 | 463,197,669 bytes | — | `schemas/bigquery/ip_locations.json` |
+| `product_names` | 19,511 | 2,915,040 bytes | — | `schemas/bigquery/product_names.json` |
+
+No partitioning: `time_stamp` is an integer, and the data is a fixed period (2020-04-01 → 2020-06-04). Partition by event time in staging, after converting `time_stamp` to `TIMESTAMP`. Clustering by `collection` lets a query on one event type (for example `checkout_success`, 26,079 records, 0.06% of rows) read less.
+
+### 9.2 Types in BigQuery
+
+Column names and nesting are the same as in MongoDB. Field types follow the types measured on all records (§3), with `JSON` where the shape changes between records:
+
+| Field | Type in MongoDB | Type in BigQuery | How to read it |
+|---|---|---|---|
+| `_id` | objectId | `STRING` | 24 hex characters |
+| `time_stamp` | int | `INT64` | `TIMESTAMP_SECONDS(time_stamp)` |
+| `email_address`, `ip`, `device_id`, `user_id_db` | string | `STRING` | pseudonym: 64 hex characters, or NULL (§6) |
+| `is_paypal`, `recommendation` | bool | `BOOL` | — |
+| `recommendation_clicked_position` | int | `INT64` | — |
+| `option` | array / object | `JSON` | `JSON_TYPE(option)` is `array` (22,208,495) or `object` (12,092,054); elements with `JSON_QUERY_ARRAY(option)`; values with `JSON_VALUE(option, '$.alloy')`; a key with a space: `JSON_VALUE(option, '$."category id"')` |
+| `cart_products` | array of objects | `RECORD REPEATED` | `UNNEST(cart_products)`; `product_id` and `amount` are `INT64`, `price` and `currency` `STRING` |
+| `cart_products.option` | array / string | `JSON` | `array` (673,929 lines) or the empty string (148,509 lines: no options) |
+| `order_id` | string / int / double | `STRING` | empty string in 88,540 records; doubles read `….0` (9,963): `CAST(CAST(NULLIF(order_id, '') AS FLOAT64) AS INT64)` |
+| `recommendation_product_position` | int / string | `STRING` | cast to `INT64` in staging |
+| `utm_source`, `utm_medium` | bool / string | `STRING` | the bool `false` reads as the text `false` → NULL in staging |
+| other `summary` fields | string | `STRING` | — |
+| `ip_locations._id` | string | `STRING` | pseudonym of the IP (§6, §7) |
+| `ip_locations.lookup_at` | date | `TIMESTAMP` | — |
+
+### 9.3 Checks after loading (2026-12-06)
+
+| Check | Result |
+|---|---|
+| Rows per table = export manifest = MongoDB / CSV | 41,432,473 / 3,239,628 / 19,511 |
+| `option` shapes | 22,208,495 `array` + 12,092,054 `object` + 7,131,924 NULL: same as §4 |
+| `cart_products.option` strings | 148,509, all empty |
+| `order_id` in `checkout` / `checkout_success` | 114,619 non-null, 88,540 empty, 9,963 with `.`, 0 with a non-zero fraction, 0 in exponent form |
+| `ip_locations._id` unique | 3,239,627 distinct + 1 NULL = 3,239,628 rows |
+| **`summary.ip` → `ip_locations._id`** | **41,432,467 of 41,432,467 events with an IP join (100%)**; 40,966,752 events (98.876%) get a location, as on the raw IPs (§7.3) |
