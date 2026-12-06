@@ -65,6 +65,18 @@ from urllib.parse import unquote
 import google_crc32c
 from bson import ObjectId
 
+from gcp_data_collection.export_layout import (  # noqa: F401  (re-exported: scripts and tests import them from here)
+    MONGO_SOURCES,
+    SOURCE_IP_LOCATIONS,
+    SOURCE_PRODUCT_NAMES,
+    SOURCE_SUMMARY,
+    SOURCES,
+    check_run_id,
+    file_object_name,
+    manifest_object_name,
+    part_object_name,
+)
+
 logger = logging.getLogger(__name__)
 
 KEY_BYTES = 32
@@ -73,11 +85,6 @@ DEFAULT_ROWS_PER_FILE = 1_000_000
 MONGO_BATCH_SIZE = 10_000
 MANIFEST_FORMAT = 1
 
-SOURCE_SUMMARY = "summary"
-SOURCE_IP_LOCATIONS = "ip_locations"
-SOURCE_PRODUCT_NAMES = "product_names"
-MONGO_SOURCES = (SOURCE_SUMMARY, SOURCE_IP_LOCATIONS)
-SOURCES = (*MONGO_SOURCES, SOURCE_PRODUCT_NAMES)
 
 # field -> HMAC label. summary.ip and ip_locations._id share "ip" (join key).
 PSEUDONYM_FIELDS: Dict[str, Dict[str, str]] = {
@@ -99,7 +106,6 @@ RESUME_BY_POSITION = "position"
 RESUME_MODE = {SOURCE_SUMMARY: RESUME_AFTER_ID, SOURCE_IP_LOCATIONS: RESUME_BY_POSITION}
 
 _NULL_TOKENS = frozenset({"", "unknown"})
-_RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 _EMAIL_LIKE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
 _OCTET = r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)"
 _IPV4_LIKE = re.compile(rf"(?<![\d.]){_OCTET}(?:\.{_OCTET}){{3}}(?!\.?\d)")
@@ -346,24 +352,6 @@ def atomic_write_bytes(path: Path, data: bytes) -> None:
 # =========================
 # GCS
 # =========================
-
-def check_run_id(run_id: str) -> str:
-    if not _RUN_ID.fullmatch(run_id or ""):
-        raise ValueError("run_id: 1-64 characters, letters, digits, '-' and '_', not starting with '-' or '_'")
-    return run_id
-
-
-def part_object_name(prefix: str, run_id: str, source: str, part: int) -> str:
-    return f"{prefix}/{run_id}/{source}/part-{part:05d}.jsonl.gz"
-
-
-def file_object_name(prefix: str, run_id: str, source: str, suffix: str = ".csv") -> str:
-    return f"{prefix}/{run_id}/{source}/{source}{suffix}"
-
-
-def manifest_object_name(prefix: str, run_id: str, source: str) -> str:
-    return f"{prefix}/{run_id}/_manifests/{source}.json"
-
 
 def content_type_for(name: str) -> str:
     return CONTENT_TYPES.get(Path(name).suffix, "application/octet-stream")

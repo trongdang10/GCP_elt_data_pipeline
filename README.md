@@ -93,6 +93,14 @@ poetry install
    ```
    Run summaries: `output/2.4/<run_id>/<source>_load.json` (job id, rows, bytes, duration).
 
+12) **Automatic load: Cloud Function `bq-gcs-loader`** (Cloud Run function, gen2)  
+   Triggered by every new object in the raw bucket; it acts only on `export/<run_id>/_manifests/<source>.json`, which the export writes last, and then runs the same checks and load job as step 11. Run ids `YYYYMMDD[-suffix]` load into `glamira_raw`, `sample-...` into `glamira_sandbox` (tables expire after a day), anything else is ignored. A table keeps the newest complete export: the same run is skipped, a newer run replaces the table, an older run is refused. The function never creates datasets and is not retried on failure (rerun step 11 by hand). Identities: runtime `glamira-loader`, trigger `glamira-trigger`; ingress internal-only, no unauthenticated calls, one instance:
+   ```bash
+   bash cloud_functions/deploy_loader.sh --dry-run
+   bash cloud_functions/deploy_loader.sh
+   ```
+   The function's `requirements.txt` (with hashes) comes from the optional Poetry group `function`: after changing dependencies run `poetry lock` and `poetry export --only function -o cloud_functions/bq_gcs_loader/requirements.txt`.
+
 ## Outputs
 - `output/schema_fields.txt`, `output/schema_profile.csv` — schema profiling.
 - `output/product_urls_full.csv` — product_id → store URL (no query string) and store hosts.

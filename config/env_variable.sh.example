@@ -7,7 +7,7 @@ export GCP_REGION="europe-west1"
 export GCP_ZONE="europe-west1-b"
 export GCS_RAW_BUCKET="${GCP_PROJECT_ID}-raw-glamira"
 export PIPELINE_SA="<pipeline-sa-name>@${GCP_PROJECT_ID}.iam.gserviceaccount.com"
-export INVOKER_SA="<service-account-name>@${GCP_PROJECT_ID}.iam.gserviceaccount.com"
+# Cloud Function identities are fixed names (decision log [2.5]): glamira-loader, glamira-trigger
 
 # --- MongoDB (on the VM) ---
 # No MongoDB password or URI here (decision log [1.7a]): the scripts read the

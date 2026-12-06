@@ -517,5 +517,138 @@ class RunLoadTests(unittest.TestCase):
         self.assertEqual(r1["manifest_bytes"], r2["manifest_bytes"])
 
 
+# =========================
+# Cloud Function: manifest events
+# =========================
+
+SANDBOX = "glamira_sandbox"
+SB_REF = f"{PROJECT}.{SANDBOX}"
+
+
+def event(client, bucket, name, event_bucket=None):
+    return bq_load.handle_manifest_event(client, bucket, event_bucket or bucket.name, name, project=PROJECT,
+                                         location=LOCATION, raw_dataset=DATASET, sandbox_dataset=SANDBOX,
+                                         prefix="export", schema_dir=SCHEMA_DIR)
+
+
+class RoutingTests(unittest.TestCase):
+    def test_parse_manifest_object(self):
+        p = bq_load.parse_manifest_object
+        self.assertEqual(p("export/20261206/_manifests/summary.json", "export"), ("20261206", "summary"))
+        self.assertEqual(p("export/sample-02/_manifests/product_names.json", "export"), ("sample-02", "product_names"))
+        for name in ("export/20261206/summary/part-00000.jsonl.gz",       # data part
+                     "export/20261206/_manifests/orders.json",            # unknown source
+                     "export/20261206/_manifests/summary.json.tmp",
+                     "other/20261206/_manifests/summary.json",            # other prefix
+                     "export/a/b/_manifests/summary.json",                # nested
+                     "export/-bad/_manifests/summary.json",               # invalid run id
+                     "xexport/20261206/_manifests/summary.json", ""):
+            self.assertIsNone(p(name, "export"), name)
+
+    def test_target_dataset(self):
+        t = lambda r: bq_load.target_dataset(r, DATASET, SANDBOX)  # noqa: E731
+        for run in ("20261206", "20261206-r2", "20261206-r2-b"):
+            self.assertEqual(t(run), DATASET, run)
+        for run in ("sample-01", "sample-02-x"):
+            self.assertEqual(t(run), SANDBOX, run)
+        for run in ("2026120", "202612060", "20261206_r2", "20261206-R2", "Sample-01", "sample", "test-01", "x"):
+            self.assertIsNone(t(run), run)
+
+    def test_decide(self):
+        d = bq_load.decide
+        self.assertEqual(d(None, None, "20261206", False), "load")
+        self.assertEqual(d(0, "20261205", "20261206", False), "load")
+        self.assertEqual(d(5, "20261206", "20261206", False), "skip")
+        self.assertEqual(d(5, "20261206", "20261207", False), "replace")
+        self.assertEqual(d(5, "20261206", "20261206-r2", False), "replace")
+        self.assertEqual(d(5, "20261206-r2", "20261207", False), "replace")
+        self.assertEqual(d(5, "20261207", "20261206", False), "refuse")
+        self.assertEqual(d(5, "20261206-r2", "20261206", False), "refuse")
+        self.assertEqual(d(5, None, "20261206", False), "refuse")       # rows of unknown origin
+        self.assertEqual(d(5, "sample-03", "sample-02", True), "replace")  # sandbox: newest event wins
+        self.assertEqual(d(5, "sample-02", "sample-02", True), "skip")
+        self.assertEqual(d(None, None, "sample-02", True), "load")
+
+
+class ManifestEventTests(unittest.TestCase):
+    def setUp(self):
+        self.bucket = FakeBucket()
+        self.ds = {DS_REF: FakeDataset(DS_REF, LOCATION), SB_REF: FakeDataset(SB_REF, LOCATION)}
+
+    def test_ignores_non_manifest_and_other_bucket(self):
+        make_export(self.bucket, "summary")
+        client = FakeBQ(self.ds)
+        r = event(client, self.bucket, "export/20261206/summary/part-00000.jsonl.gz")
+        self.assertEqual((r["action"], r["reason"]), ("ignored", "not a manifest"))
+        r = event(client, self.bucket, "export/20261206/_manifests/summary.json", event_bucket="other-bucket")
+        self.assertEqual((r["action"], r["reason"]), ("ignored", "other bucket"))
+        self.assertEqual(client.loads, [])
+
+    def test_ignores_unknown_run_pattern(self):
+        make_export(self.bucket, "summary", run_id="test-01")
+        client = FakeBQ(self.ds)
+        r = event(client, self.bucket, "export/test-01/_manifests/summary.json")
+        self.assertEqual(r["action"], "ignored")
+        self.assertEqual(client.loads, [])
+
+    def test_first_load_into_raw(self):
+        make_export(self.bucket, "summary")
+        client = FakeBQ(self.ds)
+        r = event(client, self.bucket, "export/20261206/_manifests/summary.json")
+        self.assertEqual(r["action"], "load")
+        self.assertEqual(r["load"]["status"], "ok")
+        self.assertEqual(client.loads[0]["table"], f"{DS_REF}.summary")
+        self.assertEqual(client.loads[0]["config"].write_disposition, bigquery.WriteDisposition.WRITE_EMPTY)
+        self.assertEqual(client.created, [])
+
+    def test_same_run_skipped(self):
+        make_export(self.bucket, "summary")
+        client = FakeBQ(self.ds, {f"{DS_REF}.summary": FakeTable(5, labels={"export_run": "20261206"})})
+        r = event(client, self.bucket, "export/20261206/_manifests/summary.json")
+        self.assertEqual(r["action"], "skip")
+        self.assertEqual(client.loads, [])
+
+    def test_newer_run_replaces(self):
+        make_export(self.bucket, "summary", run_id="20261207")
+        client = FakeBQ(self.ds, {f"{DS_REF}.summary": FakeTable(9, labels={"export_run": "20261206"})})
+        r = event(client, self.bucket, "export/20261207/_manifests/summary.json")
+        self.assertEqual(r["action"], "replace")
+        self.assertEqual(client.loads[0]["config"].write_disposition, bigquery.WriteDisposition.WRITE_TRUNCATE)
+        self.assertEqual(r["load"]["status"], "ok")
+
+    def test_older_run_and_unlabeled_rows_refused(self):
+        make_export(self.bucket, "summary", run_id="20261205")
+        client = FakeBQ(self.ds, {f"{DS_REF}.summary": FakeTable(9, labels={"export_run": "20261206"})})
+        self.assertEqual(event(client, self.bucket, "export/20261205/_manifests/summary.json")["action"], "refuse")
+        client = FakeBQ(self.ds, {f"{DS_REF}.summary": FakeTable(9, labels=None)})
+        self.assertEqual(event(client, self.bucket, "export/20261205/_manifests/summary.json")["action"], "refuse")
+        self.assertEqual(client.loads, [])
+
+    def test_sample_goes_to_sandbox(self):
+        make_export(self.bucket, "product_names", run_id="sample-02", rows=(4,))
+        client = FakeBQ(self.ds, {f"{SB_REF}.product_names": FakeTable(3, labels={"export_run": "sample-03"})},
+                        write_rows=4)
+        r = event(client, self.bucket, "export/sample-02/_manifests/product_names.json")
+        self.assertEqual(r["action"], "replace")
+        self.assertEqual(client.loads[0]["table"], f"{SB_REF}.product_names")
+        self.assertEqual(r["load"]["status"], "ok")
+
+    def test_missing_dataset_not_created(self):
+        make_export(self.bucket, "summary")
+        client = FakeBQ({})
+        with self.assertRaisesRegex(LoadError, "does not exist"):
+            event(client, self.bucket, "export/20261206/_manifests/summary.json")
+        self.assertEqual((client.created, client.loads), ([], []))
+
+    def test_incomplete_export_not_loaded(self):
+        m = make_export(self.bucket, "summary")
+        m["complete"] = False
+        write_manifest(self.bucket, m)
+        client = FakeBQ(self.ds)
+        with self.assertRaisesRegex(LoadError, "not complete"):
+            event(client, self.bucket, "export/20261206/_manifests/summary.json")
+        self.assertEqual(client.loads, [])
+
+
 if __name__ == "__main__":
     unittest.main()

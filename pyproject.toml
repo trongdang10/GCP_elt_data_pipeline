@@ -20,6 +20,17 @@ aiohttp = "^3.13.2"
 google-cloud-bigquery = "^3.38.0"
 google-cloud-secret-manager = "^2.32.0"
 
+# Dependencies of the Cloud Function bq-gcs-loader only (decision log [2.5]).
+# Not installed locally by default; its requirements.txt (with hashes) is exported from poetry.lock:
+#   poetry export --only function -o cloud_functions/bq_gcs_loader/requirements.txt
+[tool.poetry.group.function]
+optional = true
+
+[tool.poetry.group.function.dependencies]
+functions-framework = { version = "^3.8", python = ">=3.12,<4" }  # it declares python <4; the project allows >=3.12
+google-cloud-bigquery = "^3.38.0"
+google-cloud-storage = "^3.6.0"
+
 [build-system]
 requires = ["poetry-core>=2.0.0,<3.0.0"]
 build-backend = "poetry.core.masonry.api"

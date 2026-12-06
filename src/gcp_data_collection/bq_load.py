@@ -1,5 +1,7 @@
 """
-Load one export run from GCS into the BigQuery raw layer (decision log [2.4], step 2.4b).
+Load one export run from GCS into the BigQuery raw layer (decision log [2.4],
+step 2.4b), from the script on the Mac or from the Cloud Function that reacts
+to a new manifest (decision log [2.5], step 2.5b: handle_manifest_event).
 
 One load job per source, from the objects listed in the export manifest
 (gs://<bucket>/<prefix>/<run_id>/_manifests/<source>.json), never from a
@@ -25,6 +27,19 @@ After the job the rows written and the rows in the table must equal the
 manifest; the table gets labels export_run / source and a description that
 names the run.
 
+Cloud Function ([2.5] Q1 = B): the export uploads a source's manifest last,
+once, when the source is complete, so a new manifest object means "this
+source of this run is ready". handle_manifest_event loads it:
+- only export/<run_id>/_manifests/<source>.json in the configured bucket;
+  every other object is ignored;
+- run ids YYYYMMDD[-suffix] (lower case) go to the raw dataset, sample-...
+  to the sandbox dataset, any other run id is ignored;
+- the table keeps the newest complete snapshot: same run as the table's
+  export_run label -> skip; newer run -> WRITE_TRUNCATE; older run, or rows
+  without an export_run label -> refuse. In the sandbox a new run always
+  replaces the old one;
+- the function never creates a dataset.
+
 Logs and run summaries hold object names, counts, checksums and job ids. Error
 messages from BigQuery are logged as they come and can quote one value of the
 failing row (already pseudonymized); do not publish logs as they are.
@@ -40,7 +55,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from gcp_data_collection.export import (
+from gcp_data_collection.export_layout import (
     SOURCE_IP_LOCATIONS,
     SOURCE_PRODUCT_NAMES,
     SOURCE_SUMMARY,
@@ -51,6 +66,9 @@ from gcp_data_collection.export import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_DATASET = "glamira_raw"
+DEFAULT_SANDBOX_DATASET = "glamira_sandbox"
+RAW_RUN = re.compile(r"\d{8}(?:-[a-z0-9]+)*")
+SAMPLE_RUN = re.compile(r"sample-[a-z0-9-]+")
 DATASET_DESCRIPTION = ("Glamira raw layer: export runs loaded from GCS as they are, personal fields "
                        "already pseudonymized (HMAC-SHA256). Decision log [2.4].")
 
@@ -276,11 +294,13 @@ def _seconds(start: Any, end: Any) -> Optional[float]:
 
 
 def run_load(client: Any, bucket: Any, project: str, dataset: str, location: str, source: str, run_id: str,
-             prefix: str, schema_path: Path, replace: bool = False, check_only: bool = False) -> Dict[str, Any]:
+             prefix: str, schema_path: Path, replace: bool = False, check_only: bool = False,
+             create_dataset: bool = True) -> Dict[str, Any]:
     """
     Check, then load one source of one export run. Returns a summary with
     status "checked" (check_only), "ok" or "row_mismatch"; raises LoadError
-    when a check fails or the job fails.
+    when a check fails or the job fails. create_dataset=False (Cloud
+    Function) stops when the dataset is missing instead of creating it.
     """
     check_run_id(run_id)
     if source not in SOURCE_SPECS:
@@ -316,7 +336,9 @@ def run_load(client: Any, bucket: Any, project: str, dataset: str, location: str
         "clustering_fields": list(spec.clustering_fields),
     }
 
-    summary["dataset"] = ensure_dataset(client, dataset_ref, location, create=not check_only)
+    summary["dataset"] = ensure_dataset(client, dataset_ref, location, create=create_dataset and not check_only)
+    if summary["dataset"] == "missing" and not check_only:
+        raise LoadError(f"dataset {dataset_ref} does not exist; create it first (the function never creates one)")
     rows_before = existing_rows(client, table_ref) if summary["dataset"] != "missing" else None
     summary["table_rows_before"] = rows_before
     if rows_before and not replace:
@@ -362,3 +384,92 @@ def run_load(client: Any, bucket: Any, project: str, dataset: str, location: str
         logger.error("Row count differs: manifest %d, job wrote %s, table holds %s",
                      expected_rows, job.output_rows, table.num_rows)
     return summary
+
+
+# =========================
+# Cloud Function: react to a new manifest
+# =========================
+
+def parse_manifest_object(name: str, prefix: str) -> Optional[Tuple[str, str]]:
+    """(run_id, source) for <prefix>/<run_id>/_manifests/<source>.json, else None."""
+    m = re.fullmatch(rf"{re.escape(prefix)}/([^/]+)/_manifests/([^/]+)\.json", name or "")
+    if not m or m.group(2) not in SOURCE_SPECS:
+        return None
+    try:
+        check_run_id(m.group(1))
+    except ValueError:
+        return None
+    return m.group(1), m.group(2)
+
+
+def target_dataset(run_id: str, raw_dataset: str, sandbox_dataset: str) -> Optional[str]:
+    if RAW_RUN.fullmatch(run_id):
+        return raw_dataset
+    if SAMPLE_RUN.fullmatch(run_id):
+        return sandbox_dataset
+    return None
+
+
+def table_state(client: Any, table_ref: str) -> Tuple[Optional[int], Optional[str]]:
+    """(rows, export_run label) of a table, (None, None) if it does not exist."""
+    from google.api_core.exceptions import NotFound
+
+    try:
+        table = client.get_table(table_ref)
+    except NotFound:
+        return None, None
+    return table.num_rows, (table.labels or {}).get("export_run")
+
+
+def decide(rows: Optional[int], current_run: Optional[str], new_run: str, sandbox: bool) -> str:
+    """
+    "load" (table missing or empty), "replace" (newer run, or any run in the
+    sandbox), "skip" (this run is already the table's run) or "refuse"
+    (older run, or rows of unknown origin).
+    """
+    if not rows:
+        return "load"
+    if sandbox:
+        return "skip" if current_run == label_value(new_run) else "replace"
+    if current_run is None:
+        return "refuse"
+    new_label = label_value(new_run)
+    if new_label == current_run:
+        return "skip"
+    return "replace" if new_label > current_run else "refuse"
+
+
+def handle_manifest_event(client: Any, bucket: Any, event_bucket: str, object_name: str, project: str,
+                          location: str, raw_dataset: str, sandbox_dataset: str, prefix: str,
+                          schema_dir: Path) -> Dict[str, Any]:
+    """
+    Decide and, if needed, load for one finalized GCS object. Returns a dict
+    with "action": ignored / skip / refuse / load / replace (and the load
+    summary for the last two). Raises LoadError when a load check or the job
+    fails.
+    """
+    result: Dict[str, Any] = {"bucket": event_bucket, "object": object_name}
+    if event_bucket != bucket.name:
+        return {**result, "action": "ignored", "reason": "other bucket"}
+    parsed = parse_manifest_object(object_name, prefix)
+    if parsed is None:
+        return {**result, "action": "ignored", "reason": "not a manifest"}
+    run_id, source = parsed
+    dataset = target_dataset(run_id, raw_dataset, sandbox_dataset)
+    result.update({"run_id": run_id, "source": source})
+    if dataset is None:
+        return {**result, "action": "ignored", "reason": "run id is neither YYYYMMDD[-suffix] nor sample-..."}
+
+    table_ref = f"{project}.{dataset}.{source}"
+    rows, current_run = table_state(client, table_ref)
+    action = decide(rows, current_run, run_id, sandbox=(dataset == sandbox_dataset))
+    result.update({"table": table_ref, "table_rows_before": rows, "table_export_run": current_run,
+                   "action": action})
+    if action in ("skip", "refuse"):
+        return result
+
+    result["load"] = run_load(client=client, bucket=bucket, project=project, dataset=dataset, location=location,
+                              source=source, run_id=run_id, prefix=prefix,
+                              schema_path=Path(schema_dir) / f"{source}.json",
+                              replace=(action == "replace"), create_dataset=False)
+    return result
