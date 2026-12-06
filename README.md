@@ -82,6 +82,10 @@ poetry install
    poetry run python scripts/11_export_to_gcs.py --source product_names --run-id 20261207
    ```
    Objects: `gs://<bucket>/export/<run_id>/<source>/part-NNNNN.jsonl.gz` (`product_names/product_names.csv`) and one manifest per source in `export/<run_id>/_manifests/` (rows, bytes, CRC32C, MD5 per part, key version, counts).
+   Retention: bucket lifecycle rules delete every object under `export/` 30 days after it was written and the source dump `glamira_ubl_*` after 180 days (then 7 more days in soft delete). The rules are kept in `config/gcs/raw_bucket_lifecycle.json`:
+   ```bash
+   gcloud storage buckets update gs://<bucket> --lifecycle-file=config/gcs/raw_bucket_lifecycle.json
+   ```
 
 11) **Load to BigQuery** (on the Mac, your ADC; no VM needed)  
    One load job per source into `<project>.glamira_raw.<source>`, from the objects listed in the export manifest (no wildcard), after checking their size and CRC32C. Schemas are declared in `schemas/bigquery/<source>.json` (no autodetect; `JSON` for fields whose shape changes, such as `option`); a bad row or an unknown field fails the whole job. The dataset is created in `GCP_REGION` if missing. A table that already holds rows is only overwritten with `--replace`. The script exits non-zero unless the table holds exactly the rows of the manifest:
