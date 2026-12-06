@@ -32,7 +32,7 @@
     {"name": "value", "type": "STRING", "mode": "NULLABLE"},
     {"name": "count", "type": "INT64", "mode": "NULLABLE"}
   ]},
-  {"name": "top_values", "type": "RECORD", "mode": "REPEATED", "description": "General columns only: 10 most frequent values (APPROX_TOP_COUNT; value NULL = missing)", "fields": [
+  {"name": "top_values", "type": "RECORD", "mode": "REPEATED", "description": "General columns only: up to 10 most frequent values seen in at least 100 rows of the group (APPROX_TOP_COUNT; value NULL = missing)", "fields": [
     {"name": "value", "type": "STRING", "mode": "NULLABLE"},
     {"name": "count", "type": "INT64", "mode": "NULLABLE"}
   ]},

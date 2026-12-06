@@ -28,7 +28,10 @@ Data classification ([2.6b] S4, Data Dictionary section 6): a column marked
 not in CLASSIFICATION is treated as sensitive (fail closed), so a new column
 never leaks values into the profile. Other ("general") columns also get the
 top 10 values (APPROX_TOP_COUNT: exact for small sets of values, approximate
-counts for large ones).
+counts for large ones), but only values seen in at least MIN_TOP_COUNT rows
+of the group (small-cell suppression, step 2.6c Q-B): a "general" column can
+still hold rare free text (show_recommendation does), and a value seen once or
+twice may identify a person.
 
 Cost control (S7): every query is dry-run first and the run stops if the
 total exceeds max_bytes; real queries carry maximum_bytes_billed, so
@@ -58,6 +61,7 @@ PROFILE_TABLE_DESCRIPTION = ("Column profile of the raw layer, written by script
 ALL_GROUP = "__all__"
 NULL_GROUP = "__null__"
 TOP_K = 10
+MIN_TOP_COUNT = 100   # top values seen in fewer rows are not stored (step 2.6c Q-B)
 JSON_TYPES = ("object", "array", "string", "number", "boolean", "null")
 PSEUDONYM_PATTERN = r"^[0-9a-f]{64}$"
 
@@ -200,6 +204,24 @@ def _q(name: str) -> str:
     return f"`{name}`"
 
 
+def _top_expr(value_sql: str) -> str:
+    """Top values; the small-cell filter is applied around the query (_suppress_small_cells)."""
+    return f"APPROX_TOP_COUNT({value_sql}, {TOP_K})"
+
+
+def _suppress_small_cells(sql: str, top_aliases: List[str]) -> str:
+    """
+    Drop top values seen in fewer than MIN_TOP_COUNT rows, inside BigQuery, so they never reach the client.
+    An outer SELECT * REPLACE: BigQuery does not allow an aggregate such as APPROX_TOP_COUNT inside UNNEST.
+    """
+    if not top_aliases:
+        return sql
+    filters = [f"ARRAY(SELECT AS STRUCT v.value, v.count FROM UNNEST({a}) AS v "
+               f"WHERE v.count >= {MIN_TOP_COUNT} ORDER BY v.count DESC) AS {a}" for a in top_aliases]
+    inner = "\n".join("    " + line for line in sql.splitlines())
+    return "SELECT * REPLACE (\n    " + "\n  , ".join(filters) + f"\n)\nFROM (\n{inner}\n)"
+
+
 def column_measures(table: str, col: Column, ref: str) -> List[Tuple[str, str]]:
     """(measure, SQL expression) for one column; ref is the SQL reference to the column."""
     general = classify(table, col.path) == GENERAL
@@ -231,14 +253,14 @@ def column_measures(table: str, col: Column, ref: str) -> List[Tuple[str, str]]:
         if col.path in PSEUDONYM_COLUMNS.get(table, ()):
             out.append(("pseudonym_format_count", f"COUNTIF(REGEXP_CONTAINS({ref}, r'{PSEUDONYM_PATTERN}'))"))
         if general:
-            out.append(("top_values", f"APPROX_TOP_COUNT({ref}, {TOP_K})"))
+            out.append(("top_values", _top_expr(ref)))
     elif t in NUMERIC_TYPES or t in TIME_TYPES:
         out.append(("distinct_count", f"COUNT(DISTINCT {ref})"))
         if general:
             # CAST after MIN / MAX: the minimum of the text would order "10" before "9".
             out += [("min_value", f"CAST(MIN({ref}) AS STRING)"), ("max_value", f"CAST(MAX({ref}) AS STRING)")]
             if t in NUMERIC_TYPES:
-                out.append(("top_values", f"APPROX_TOP_COUNT(CAST({ref} AS STRING), {TOP_K})"))
+                out.append(("top_values", _top_expr(f"CAST({ref} AS STRING)")))
     elif t == "BOOL":
         out += [("true_count", f"COUNTIF({ref})"), ("false_count", f"COUNTIF(NOT {ref})")]
     elif t == "JSON":
@@ -287,6 +309,7 @@ def _select(table: str, table_ref: str, columns: List[Column], group_column: Opt
         source += f", UNNEST({_ref('t', unnest_parent)}) AS e"
     # Data Conventions: upper-case keywords, comma before the column.
     sql = "SELECT\n    " + "\n  , ".join(lines) + f"\nFROM {source}{group_by}"
+    sql = _suppress_small_cells(sql, [alias for alias, _, measure in plan if measure == "top_values"])
     kind = f"unnest:{unnest_parent}" if unnest_parent else "columns"
     return Query(table, kind, sql, plan)
 

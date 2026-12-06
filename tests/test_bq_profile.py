@@ -216,6 +216,19 @@ class MeasureTest(unittest.TestCase):
     def test_general_string_gets_top_values(self):
         self.assertEqual(measures("summary", "currency")["top_values"], "APPROX_TOP_COUNT(X, 10)")
 
+    def test_every_top_values_column_suppresses_small_cells_in_bigquery(self):
+        self.assertEqual(bp.MIN_TOP_COUNT, 100)
+        for table in ("summary", "ip_locations", "product_names"):
+            for q in build_queries(table, f"p.d.{table}", columns(table)):
+                tops = [a for a, _, m in q.plan if m == "top_values"]
+                if not tops:
+                    self.assertTrue(q.sql.startswith("SELECT\n"), f"{table} {q.kind}")
+                    continue
+                self.assertTrue(q.sql.startswith("SELECT * REPLACE ("), f"{table} {q.kind}")
+                for a in tops:
+                    self.assertIn(f"ARRAY(SELECT AS STRUCT v.value, v.count FROM UNNEST({a}) AS v "
+                                  f"WHERE v.count >= 100 ORDER BY v.count DESC) AS {a}", q.sql)
+
     def test_pseudonym_check_only_on_pseudonym_columns(self):
         for path in ("email_address", "ip", "device_id", "user_id_db"):
             self.assertIn("REGEXP_CONTAINS(X, r'^[0-9a-f]{64}$')", measures("summary", path)["pseudonym_format_count"])
@@ -260,6 +273,8 @@ class QueryTest(unittest.TestCase):
             self.assertIn("IF(GROUPING(t.`collection`) = 1, '__all__', "
                           "COALESCE(CAST(t.`collection` AS STRING), '__null__'))", q.sql)
         self.assertIn("FROM `p.d.summary` AS t\n", qs[0].sql)
+        self.assertTrue(qs[0].sql.startswith("SELECT * REPLACE ("))   # top values filtered around the query
+        self.assertTrue(qs[0].sql.endswith("\n)"))
         self.assertIn("FROM `p.d.summary` AS t, UNNEST(t.`cart_products`) AS e", qs[1].sql)
         self.assertIn("e.`price`", qs[1].sql)
         self.assertEqual({p for _, p, _ in qs[1].plan},

@@ -2,7 +2,7 @@
 -- referrer_url is a sensitive column: only the host is returned, and only hosts with at least 100 events
 -- (small-cell suppression); smaller hosts are counted together as '(fewer than 100 events)'.
 -- IPv4 hosts are never listed by value (see 2.6c_m4_referrer_ipv4.sql).
--- Run: bq query --use_legacy_sql=false --location=europe-west1 --max_rows=300 < sql/analyses/2.6c_m2_referrer_host.sql
+-- Run: bq query --use_legacy_sql=false --location=europe-west1 --max_rows=1000 < sql/analyses/2.6c_m2_referrer_host.sql
 WITH hosts AS (
     SELECT
         LOWER(NET.HOST(s.referrer_url)) AS host
