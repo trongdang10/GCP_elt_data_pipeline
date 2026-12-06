@@ -366,8 +366,8 @@ Product names change over time, so a name belongs with its `crawled_at_utc`. Nam
 |---|---|
 | Dataset | `glamira-elt-2026.glamira_raw`, location `europe-west1` (same region as the GCS bucket; every dbt dataset must use the same location) |
 | Source | GCS `export/20261206/`: one manifest per source lists every object with rows, bytes and CRC32C |
-| Loaded | 2026-12-06 by `scripts/12_load_to_bigquery.py` (commit `e871f18`): one load job per source from the objects of the manifest (no wildcard), declared schema (no autodetect), `max_bad_records = 0`, unknown fields rejected, `WRITE_EMPTY` |
-| Lineage | Table labels `export_run = 20261206` and `source`; the table description names the export run |
+| Loaded | 2026-12-06 by `scripts/12_load_to_bigquery.py` (commit `e871f18`): one load job per source from the objects of the manifest (no wildcard), declared schema (no autodetect), `max_bad_records = 0`, unknown fields rejected, `WRITE_EMPTY`. Later export runs load automatically (§9.4) |
+| Lineage | Table labels `export_run = 20261206` and `source`; the table description names the export run and what loaded it (the script or the Cloud Function) |
 | Access | Dataset-level defaults only (project owners / writers / readers and the creator); no public access. Dashboards should read marts, not this dataset |
 
 | Table | Rows (= manifest = source) | Logical size | Clustering | Schema file |
@@ -409,3 +409,48 @@ Column names and nesting are the same as in MongoDB. Field types follow the type
 | `order_id` in `checkout` / `checkout_success` | 114,619 non-null, 88,540 empty, 9,963 with `.`, 0 with a non-zero fraction, 0 in exponent form |
 | `ip_locations._id` unique | 3,239,627 distinct + 1 NULL = 3,239,628 rows |
 | **`summary.ip` → `ip_locations._id`** | **41,432,467 of 41,432,467 events with an IP join (100%)**; 40,966,752 events (98.876%) get a location, as on the raw IPs (§7.3) |
+
+### 9.4 Automatic load: Cloud Function `bq-gcs-loader`
+
+Since 2026-12-06 a new export run loads into BigQuery without a manual step (commit `6cb1906`).
+
+| Item | Value |
+|---|---|
+| Trigger | An object is finalized in the raw bucket. Only `export/<run_id>/_manifests/<source>.json` starts a load; data parts and any other object are ignored. The export uploads a source's manifest last, after every part |
+| Checks and job | The same code as `scripts/12_load_to_bigquery.py` (`gcp_data_collection.bq_load`): manifest complete, every object's size and CRC32C, declared schema, `max_bad_records = 0`, rows written = rows in the table = rows in the manifest |
+| Target dataset | Run id `YYYYMMDD` or `YYYYMMDD-suffix` → `glamira_raw`; `sample-…` → `glamira_sandbox` (test dataset, tables expire after 1 day); any other run id is ignored. The function never creates a dataset |
+| Identity and access | Runs as the service account `glamira-loader` (reads the bucket, writes the two datasets, runs jobs). Only the trigger's service account may call it, and only from inside Google Cloud: calls from the internet get 404, with or without a token |
+| Failure | Logged as `ERROR` in Cloud Logging (filter `jsonPayload.component = "bq-gcs-loader"`); not retried; a failed job writes nothing, so the table keeps its previous data. Rerun by hand with `scripts/12_load_to_bigquery.py` |
+
+The table always holds the newest complete export run. When a manifest arrives, the function compares its run id with the table's `export_run` label:
+
+| Table | Action | Write |
+|---|---|---|
+| Missing or empty | load | `WRITE_EMPTY` |
+| Label = the same run | skip | — |
+| Label = an older run | replace | `WRITE_TRUNCATE` (whole table) |
+| Label = a newer run | refuse, logged as `WARNING` | — |
+| Rows without an `export_run` label | refuse | — |
+
+In `glamira_sandbox` a different run always replaces the table.
+
+What this means for users of the raw tables:
+
+- **One run per table, no duplicates.** Rows are never appended. A manifest sent again, or one event delivered twice, is a skip. Which run a table holds:
+  `SELECT table_name, option_value FROM glamira_raw.INFORMATION_SCHEMA.TABLE_OPTIONS WHERE option_name = 'labels'`
+- **Full snapshots only.** An export that contains only new events would replace the table with those events. Loading increments needs another design.
+- **Loading again.** Export under a new run id (for example `20261206-r2`). The same run id is skipped, and a second export with the same run id does not upload the data parts again.
+- **A few seconds of lag in the label.** Labels and description are set right after the job; in between, the table holds the new rows under the old label.
+
+Tested on `glamira_sandbox` on 2026-12-06 (decision log 2.5d):
+
+| Test | Result |
+|---|---|
+| New run (`product_names`, 19,511 rows) | Loaded; about 15 s from manifest upload to table ready (about 10 s of that is the function starting; the job takes 1.1 s) |
+| Same manifest uploaded again | Skip; no job, table unchanged |
+| Other object in the run folder | Ignored |
+| Newer run | Replaced: 19,511 rows (not 39,022), label of the new run |
+| `summary` sample (100,000 rows, 2 parts) | Loaded in an 8 s job, clustered by `collection`; the same event arrived twice and the second copy was a skip |
+| `scripts/12_load_to_bigquery.py --replace` on the clustered table | 100,000 rows (not 200,000), clustering kept |
+| Two events at the same moment (one instance) | The second waited or got HTTP 429 and was delivered again within a second; none lost |
+| `glamira_raw` during the tests | Unchanged |
