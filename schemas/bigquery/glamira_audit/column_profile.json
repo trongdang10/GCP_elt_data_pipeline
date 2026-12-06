@@ -1,0 +1,40 @@
+[
+  {"name": "profile_run_id", "type": "STRING", "mode": "REQUIRED", "description": "Profile run, for example 20261206T221500Z; one run can cover several tables"},
+  {"name": "profiled_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "When the profile run started (UTC)"},
+  {"name": "project_id", "type": "STRING", "mode": "REQUIRED", "description": "Project of the profiled table"},
+  {"name": "dataset_name", "type": "STRING", "mode": "REQUIRED", "description": "Dataset of the profiled table, for example glamira_raw"},
+  {"name": "table_name", "type": "STRING", "mode": "REQUIRED", "description": "Profiled table"},
+  {"name": "source_export_run", "type": "STRING", "mode": "NULLABLE", "description": "export_run label of the profiled table: which export the profile describes"},
+  {"name": "collection_group", "type": "STRING", "mode": "REQUIRED", "description": "__all__ for the whole table, else the event type (summary.collection); __null__ for events without one"},
+  {"name": "column_name", "type": "STRING", "mode": "REQUIRED", "description": "Column path; sub-fields of a REPEATED RECORD as record.field"},
+  {"name": "data_type", "type": "STRING", "mode": "REQUIRED", "description": "BigQuery type of the column in the live table"},
+  {"name": "mode", "type": "STRING", "mode": "REQUIRED", "description": "NULLABLE, REQUIRED or REPEATED"},
+  {"name": "classification", "type": "STRING", "mode": "REQUIRED", "description": "sensitive (counts only, no values) or general (also top values, min / max)"},
+  {"name": "group_rows", "type": "INT64", "mode": "REQUIRED", "description": "Rows in the group; for sub-fields of a REPEATED RECORD, array elements in the group"},
+  {"name": "non_null_count", "type": "INT64", "mode": "NULLABLE", "description": "Values that are not NULL (completeness)"},
+  {"name": "null_count", "type": "INT64", "mode": "NULLABLE", "description": "group_rows - non_null_count"},
+  {"name": "empty_string_count", "type": "INT64", "mode": "NULLABLE", "description": "STRING: values equal to the empty string"},
+  {"name": "distinct_count", "type": "INT64", "mode": "NULLABLE", "description": "Exact count of distinct non-NULL values (JSON: of the JSON text)"},
+  {"name": "min_length", "type": "INT64", "mode": "NULLABLE", "description": "STRING: shortest value in characters"},
+  {"name": "max_length", "type": "INT64", "mode": "NULLABLE", "description": "STRING: longest value in characters"},
+  {"name": "int_castable_count", "type": "INT64", "mode": "NULLABLE", "description": "STRING: values that SAFE_CAST to INT64 (type consistency)"},
+  {"name": "float_castable_count", "type": "INT64", "mode": "NULLABLE", "description": "STRING: values that SAFE_CAST to FLOAT64"},
+  {"name": "bool_castable_count", "type": "INT64", "mode": "NULLABLE", "description": "STRING: values that SAFE_CAST to BOOL (true / false, any case)"},
+  {"name": "pseudonym_format_count", "type": "INT64", "mode": "NULLABLE", "description": "Pseudonymized columns only: values of 64 lowercase hex characters (validity)"},
+  {"name": "true_count", "type": "INT64", "mode": "NULLABLE", "description": "BOOL: TRUE values"},
+  {"name": "false_count", "type": "INT64", "mode": "NULLABLE", "description": "BOOL: FALSE values"},
+  {"name": "min_value", "type": "STRING", "mode": "NULLABLE", "description": "General numeric and time columns: smallest value, as text"},
+  {"name": "max_value", "type": "STRING", "mode": "NULLABLE", "description": "General numeric and time columns: largest value, as text"},
+  {"name": "array_empty_count", "type": "INT64", "mode": "NULLABLE", "description": "REPEATED: rows with an empty array"},
+  {"name": "array_element_count", "type": "INT64", "mode": "NULLABLE", "description": "REPEATED: array elements in the group"},
+  {"name": "array_max_length", "type": "INT64", "mode": "NULLABLE", "description": "REPEATED: longest array"},
+  {"name": "json_type_counts", "type": "RECORD", "mode": "REPEATED", "description": "JSON: values per JSON_TYPE", "fields": [
+    {"name": "value", "type": "STRING", "mode": "NULLABLE"},
+    {"name": "count", "type": "INT64", "mode": "NULLABLE"}
+  ]},
+  {"name": "top_values", "type": "RECORD", "mode": "REPEATED", "description": "General columns only: 10 most frequent values (APPROX_TOP_COUNT; value NULL = missing)", "fields": [
+    {"name": "value", "type": "STRING", "mode": "NULLABLE"},
+    {"name": "count", "type": "INT64", "mode": "NULLABLE"}
+  ]},
+  {"name": "query_job_id", "type": "STRING", "mode": "NULLABLE", "description": "BigQuery job that computed the row (lineage)"}
+]

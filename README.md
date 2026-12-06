@@ -101,6 +101,15 @@ poetry install
    ```
    The function's `requirements.txt` (with hashes) comes from the optional Poetry group `function`: after changing dependencies run `poetry lock` and `poetry export --only function -o cloud_functions/bq_gcs_loader/requirements.txt`.
 
+13) **Profile the raw layer** (on the Mac, your ADC; no VM needed)  
+   Reads the live schema of each table (and reports differences from `schemas/bigquery/<table>.json`), then computes per column: non-null / null, empty strings, exact distinct count, length, values that cast to INT64 / FLOAT64 / BOOL, pseudonym format, min / max, true / false, JSON types, array sizes and top 10 values. `summary` is profiled per event type (`collection`) and as a whole in one scan; `cart_products` after `UNNEST`. Columns classified as sensitive (pseudonyms, ids, URLs, user agent, search text, IP city / region) get counts only; an unclassified column is treated as sensitive. Every query is dry-run first and the run stops above `--max-gib` (default 30). Rows are appended to `<project>.glamira_audit.column_profile` (dataset and table created if missing); a profile run that already has rows for a table is refused:
+   ```bash
+   poetry run python scripts/13_profile_bigquery.py --tables product_names ip_locations --dry-run-only
+   poetry run python scripts/13_profile_bigquery.py --tables product_names ip_locations
+   poetry run python scripts/13_profile_bigquery.py --tables summary
+   ```
+   Run summaries and the rows written: `output/2.6b/<run_id>/`.
+
 ## Outputs
 - `output/schema_fields.txt`, `output/schema_profile.csv` — schema profiling.
 - `output/product_urls_full.csv` — product_id → store URL (no query string) and store hosts.
