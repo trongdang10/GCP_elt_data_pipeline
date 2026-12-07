@@ -287,7 +287,7 @@ Location data: **IP2Location** DB3 (IP-COUNTRY-REGION-CITY), version 2016-11-29,
 
 | Item | Value |
 |---|---|
-| Source | `reactdata` endpoint of the Glamira web shops (`/productcustomizer/reactdata/index/id/<product_id>/`, allowed in their `robots.txt`); file `output/1.10/product_names_full.csv` on the Mac (not in MongoDB, not in Git) |
+| Source | `reactdata` endpoint of the Glamira web shops (`/productcustomizer/reactdata/index/id/<product_id>/`, allowed in their `robots.txt`); file `output/1.10_product_names/product_names_full.csv` on the Mac (not in MongoDB, not in Git) |
 | Records | **19,511**, one per product id: the 19,417 ids of the product events of Phase 1 step 6 (`source = events`) + 94 ids of `checkout_success.cart_products` missing from that list (`source = cart`) |
 | Columns | 16 (§8.2): 8 catalog fields + 8 crawl metadata fields |
 | Named | **18,750 (96.10%)**; product ids from events: 18,656 / 19,417 (96.08%); all 94 cart ids |

@@ -77,7 +77,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
                              "(each one reads the group column again). Default: 0 = one query per table.")
     parser.add_argument("--dry-run-only", action="store_true",
                         help="Plan and dry-run the queries; run nothing, write nothing.")
-    parser.add_argument("--output-dir", default=str(BASE_DIR / "output" / "2.6b"),
+    parser.add_argument("--output-dir", default=str(BASE_DIR / "output" / "2.6b_bigquery_profile"),
                         help="Directory for run summaries and the rows written.")
     return parser
 

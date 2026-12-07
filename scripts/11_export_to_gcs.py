@@ -83,10 +83,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-upload", action="store_true",
                         help="Write parts and manifest locally only (keeps them). Rerun without it to upload.")
     parser.add_argument("--keep-local", action="store_true", help="Keep local parts after upload.")
-    parser.add_argument("--file", default=str(BASE_DIR / "output" / "1.10" / "product_names_full.csv"),
+    parser.add_argument("--file", default=str(BASE_DIR / "output" / "1.10_product_names" / "product_names_full.csv"),
                         help="CSV for --source product_names.")
     parser.add_argument("--db-name", default=settings.mongo_db, help=f"MongoDB database. Default: {settings.mongo_db}")
-    parser.add_argument("--output-dir", default=str(BASE_DIR / "output" / "2.3"),
+    parser.add_argument("--output-dir", default=str(BASE_DIR / "output" / "2.3_gcs_export"),
                         help="Local directory for parts, manifests and run summaries.")
     parser.add_argument("--key-secret", default=settings.pseudonym_key_secret)
     parser.add_argument("--key-version", default=settings.pseudonym_key_version,

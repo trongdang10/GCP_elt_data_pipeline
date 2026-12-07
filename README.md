@@ -63,12 +63,12 @@ The MongoDB password and the pseudonymization key are read from Secret Manager a
    Outputs rotated CSVs `output/ip_locations_*.csv` and upserts into Mongo `ip_locations` collection.
 
 9) **Product name crawler** (runs on the Mac, no MongoDB needed)  
-   Reads `output/1.9b/product_urls_full.csv` (+ optional cart ids from `8_build_product_urls.py --cart-check-only`) and asks the store's product data endpoint, English stores first, at 2 requests/s by default. It respects robots.txt, waits on 429, stops when it is being blocked, and can be resumed:
+   Reads `output/1.9b_product_urls/product_urls_full.csv` (+ optional cart ids from `8_build_product_urls.py --cart-check-only`) and asks the store's product data endpoint, English stores first, at 2 requests/s by default. It respects robots.txt, waits on 429, stops when it is being blocked, and can be resumed:
    ```bash
-   poetry run python scripts/10_crawl_product_names.py --sample 200 --extra-ids output/1.10b/cart_missing_product_ids.csv
-   caffeinate -i poetry run python scripts/10_crawl_product_names.py --extra-ids output/1.10b/cart_missing_product_ids.csv
+   poetry run python scripts/10_crawl_product_names.py --sample 200 --extra-ids output/1.10b_cart_product_check/cart_missing_product_ids.csv
+   caffeinate -i poetry run python scripts/10_crawl_product_names.py --extra-ids output/1.10b_cart_product_check/cart_missing_product_ids.csv
    ```
-   Outputs `output/1.10/product_names_<mode>.csv` (one row per product with `crawl_status`), a JSONL checkpoint and a run summary.
+   Outputs `output/1.10_product_names/product_names_<mode>.csv` (one row per product with `crawl_status`), a JSONL checkpoint and a run summary.
 
 10) **Export to GCS** (summary and ip_locations on the VM, product_names on the Mac)  
    Pseudonymizes `email_address`, `ip`, `device_id`, `user_id_db` (and `ip_locations._id`) with HMAC-SHA256 (key in Secret Manager `pseudonym-hmac-key`, pinned version), cuts query strings from `current_url` / `referrer_url`, and writes gzip JSON Lines parts of 1,000,000 rows in `_id` order. Uploads never overwrite an existing object; rerunning the same command resumes after the last finished part:
@@ -92,7 +92,7 @@ The MongoDB password and the pseudonymization key are read from Secret Manager a
    poetry run python scripts/12_load_to_bigquery.py --source ip_locations --run-id 20261206
    poetry run python scripts/12_load_to_bigquery.py --source product_names --run-id 20261206
    ```
-   Run summaries: `output/2.4/<run_id>/<source>_load.json` (job id, rows, bytes, duration).
+   Run summaries: `output/2.4_bigquery_load/<run_id>/<source>_load.json` (job id, rows, bytes, duration).
 
 12) **Automatic load: Cloud Function `bq-gcs-loader`** (Cloud Run function, gen2)  
    Triggered by every new object in the raw bucket; it acts only on `export/<run_id>/_manifests/<source>.json`, which the export writes last, and then runs the same checks and load job as step 11. Run ids `YYYYMMDD[-suffix]` load into `glamira_raw`, `sample-...` into `glamira_sandbox` (tables expire after a day), anything else is ignored. A table keeps the newest complete export: the same run is skipped, a newer run replaces the table, an older run is refused. The function never creates datasets and is not retried on failure (rerun step 11 by hand). Identities: runtime `glamira-loader`, trigger `glamira-trigger`; ingress internal-only, no unauthenticated calls, one instance:
@@ -109,11 +109,11 @@ The MongoDB password and the pseudonymization key are read from Secret Manager a
    poetry run python scripts/13_profile_bigquery.py --tables product_names ip_locations
    poetry run python scripts/13_profile_bigquery.py --tables summary
    ```
-   Run summaries and the rows written: `output/2.6b/<run_id>/`.
+   Run summaries and the rows written: `output/2.6b_bigquery_profile/<run_id>/`.
 
 ## Outputs
 - `output/schema_fields.txt`, `output/schema_profile.csv` — schema profiling.
 - `output/product_urls_full.csv` — product_id → store URL (no query string) and store hosts.
 - `output/ip_locations_*.csv` — enriched IP geolocation data.
-- `output/1.10/product_names_full.csv` — one product name per product id, with crawl status and store.
+- `output/1.10_product_names/product_names_full.csv` — one product name per product id, with crawl status and store.
 - Logs in `logs/` for crawlers and enrichment scripts.

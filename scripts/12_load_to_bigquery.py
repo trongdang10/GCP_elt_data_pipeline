@@ -54,7 +54,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--prefix", default="export", help="Top folder of the export in the bucket. Default: export")
     parser.add_argument("--schema-dir", default=str(BASE_DIR / "schemas" / "bigquery"),
                         help="Directory with <source>.json schema files.")
-    parser.add_argument("--output-dir", default=str(BASE_DIR / "output" / "2.4"),
+    parser.add_argument("--output-dir", default=str(BASE_DIR / "output" / "2.4_bigquery_load"),
                         help="Directory for run summaries.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--replace", action="store_true",

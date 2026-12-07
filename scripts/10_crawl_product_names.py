@@ -3,7 +3,7 @@
 Product name crawler (decision log [1.10]), Phase 1 step 6. Runs on the Mac:
 it needs no MongoDB and no GCP credentials, only the CSVs of step 1.9.
 
-- Input: output/1.9b/product_urls_full.csv (product id + store hosts) and,
+- Input: output/1.9b_product_urls/product_urls_full.csv (product id + store hosts) and,
   optionally, cart_missing_product_ids.csv (--extra-ids, step 1.10b).
 - Asks the reactdata endpoint of www.glamira.co.uk, then www.glamira.ie, then
   the product's own stores; only "404 Product not found" moves to the next.
@@ -15,14 +15,14 @@ it needs no MongoDB and no GCP credentials, only the CSVs of step 1.9.
   again. The CSV is rebuilt from the checkpoint at the end of every run.
 
 Outputs (mode = full or sample<N>):
-    output/1.10/product_names_<mode>.csv
-    output/1.10/product_names_<mode>_checkpoint.jsonl
-    output/1.10/product_names_<mode>_run.json
+    output/1.10_product_names/product_names_<mode>.csv
+    output/1.10_product_names/product_names_<mode>_checkpoint.jsonl
+    output/1.10_product_names/product_names_<mode>_run.json
     logs/crawl_product_names.log
 
 Examples:
-    poetry run python scripts/10_crawl_product_names.py --sample 200 --extra-ids output/1.10b/cart_missing_product_ids.csv
-    caffeinate -i poetry run python scripts/10_crawl_product_names.py --extra-ids output/1.10b/cart_missing_product_ids.csv
+    poetry run python scripts/10_crawl_product_names.py --sample 200 --extra-ids output/1.10b_cart_product_check/cart_missing_product_ids.csv
+    caffeinate -i poetry run python scripts/10_crawl_product_names.py --extra-ids output/1.10b_cart_product_check/cart_missing_product_ids.csv
 """
 
 import argparse
@@ -73,8 +73,8 @@ logging.basicConfig(
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Crawl one product name per product id (reactdata endpoint).")
-    parser.add_argument("--input", default=str(BASE_DIR / "output" / "1.9b" / "product_urls_full.csv"),
-                        help="product_urls CSV of step 1.9. Default: output/1.9b/product_urls_full.csv")
+    parser.add_argument("--input", default=str(BASE_DIR / "output" / "1.9b_product_urls" / "product_urls_full.csv"),
+                        help="product_urls CSV of step 1.9. Default: output/1.9b_product_urls/product_urls_full.csv")
     parser.add_argument("--extra-ids", default=None,
                         help="CSV with a product_id column (cart ids missing from the list, step 1.10b).")
     parser.add_argument("--sample", type=int, default=0,
@@ -86,8 +86,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--currency", default=None, help="Add ?currency=<X> to every request. Default: none")
     parser.add_argument("--max-bad", type=int, default=10,
                         help="Stop when more than this many of the last 100 answers are blocks or 429s. Default: 10")
-    parser.add_argument("--output-dir", default=str(BASE_DIR / "output" / "1.10"),
-                        help="Directory for the CSV, checkpoint and run summary. Default: output/1.10")
+    parser.add_argument("--output-dir", default=str(BASE_DIR / "output" / "1.10_product_names"),
+                        help="Directory for the CSV, checkpoint and run summary. Default: output/1.10_product_names")
     return parser
 
 
