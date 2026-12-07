@@ -35,10 +35,14 @@ models:
       columns: true
     staging:
       +schema: glamira_staging
+      # Views: a filter on collection reaches the clustered raw table (about 18 MB per build).
+      +materialized: view
     core:
       +schema: glamira_core
+      +materialized: table
     mart:
       +schema: glamira_mart
+      +materialized: table
 
 # Hand-maintained reference data (shop domains, currency symbols, FX rates) sits with
 # the staging layer: it is input to the models, like a source.

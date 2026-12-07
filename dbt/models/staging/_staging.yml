@@ -1,0 +1,200 @@
+version: 2
+
+models:
+  - name: stg_glamira__checkout_success
+    description: >
+      One row per checkout_success event from glamira_raw.summary, every host included.
+      Typed and renamed; host_class flags test and other-shop traffic (Data Dictionary §10.4)
+      without filtering it. The raw user agent is reduced to coarse device / OS / browser
+      families here and is not passed on. Personal identifiers (device_id, user_id,
+      ip_pseudonym) are HMAC-SHA256 pseudonyms from the Phase 2 export: still personal data.
+    columns:
+      - name: event_id
+        description: MongoDB _id of the event (natural key of the event).
+        data_tests:
+          - unique
+          - not_null
+      - name: order_id
+        description: Shop order number as text; 'NNN.0' written by the tracker for numeric ids is normalized to 'NNN'. Not unique here (repeated events, test hosts).
+        data_tests:
+          - not_null
+      - name: store_id
+        description: Id of the shop configuration that sent the event.
+        data_tests:
+          - not_null
+      - name: page_host
+        description: Lower-case host of current_url (query string already removed in the export).
+      - name: host_class
+        description: production, dev_test, other_shop, other or no_url; first matching rule wins (macro host_class).
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["production", "dev_test", "other_shop", "other", "no_url"]
+      - name: shop_tld
+        description: Domain suffix after "glamira." (key of seed shop_domains); NULL for non-Glamira hosts.
+      - name: event_time_utc
+        description: Event time from time_stamp (Unix seconds), UTC. local_time is not used (two inconsistent offsets, decision log [3.2]).
+        data_tests:
+          - not_null
+      - name: device_id
+        description: Pseudonym of the browser / device id (HMAC-SHA256).
+        data_tests:
+          - not_null
+      - name: user_id
+        description: Pseudonym of the shop account id (user_id_db); NULL for guests (35.3% of these events).
+      - name: ip_pseudonym
+        description: Pseudonym of the visitor IP; joins stg_glamira__ip_locations.ip_pseudonym.
+      - name: device_type
+        description: desktop, mobile, tablet, bot or unknown, from the user agent (macro ua_device_type).
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["desktop", "mobile", "tablet", "bot", "unknown"]
+      - name: os_family
+        description: Operating system family from the user agent, no version.
+        data_tests:
+          - not_null
+      - name: browser_family
+        description: Browser family from the user agent, no version; in-app = browser inside a social app.
+        data_tests:
+          - not_null
+
+  - name: stg_glamira__order_lines
+    description: >
+      One row per cart line of a checkout_success event (cart_products unnested), every host
+      included. Prices parsed from text to NUMERIC by macro parse_price; currency symbols
+      normalized to match seed currency_symbols.
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination: ["event_id", "line_number"]
+    columns:
+      - name: event_id
+        description: Event the line belongs to.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('stg_glamira__checkout_success')
+                field: event_id
+      - name: line_number
+        description: 1-based position of the line in cart_products.
+        data_tests:
+          - not_null
+      - name: product_id
+        description: Catalog id of the product, as text (int in the source array).
+        data_tests:
+          - not_null
+      - name: order_qty
+        description: Quantity of the line (cart_products.amount).
+        data_tests:
+          - not_null
+          - positive_value
+      - name: unit_price
+        description: >
+          Unit price in the shop's currency (assumption: cart_products.price is per unit).
+          0 for free gifts. NULL when the text could not be parsed: 1 known case (an empty
+          price), so the not_null test warns at 1 and fails above.
+        data_tests:
+          - positive_value:
+              arguments:
+                allow_zero: true
+          - not_null:
+              config:
+                warn_if: ">0"
+                error_if: ">1"
+      - name: is_price_parsed
+        description: True when unit_price could be parsed from the price text.
+        data_tests:
+          - not_null
+      - name: currency_symbol
+        description: Symbol as written, white space and format marks removed; NULL for 1,088 lines of 3 stores (currency then comes from the shop domain).
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('currency_symbols')
+                field: currency_symbol
+
+  - name: stg_glamira__products
+    description: >
+      One row per product id of glamira_raw.product_names (crawled names, Data Dictionary §8).
+      Names collapsed to single spaces; product_type placeholders set to NULL.
+    columns:
+      - name: product_id
+        description: Catalog id (natural key of dim_product).
+        data_tests:
+          - unique
+          - not_null
+      - name: product_name
+        description: Current English product name; NULL when the crawl found none. Not unique (25 names shared).
+      - name: sku
+        description: Stock keeping unit; unique among named products.
+      - name: product_type
+        description: Product type, e.g. wedding_ring, ring, pendant; NULL for the placeholders '--_select_--' and '-1'.
+      - name: catalog_item_type
+        description: "Item kind in the shop system (type_id): simple, product_set, virtual, deposit."
+      - name: collection_name
+        description: Design collection, lower case.
+      - name: target_gender
+        description: women, men or NULL.
+      - name: name_store_code
+        description: Shop that answered the crawl (glgb = English; glit = one Italian name).
+      - name: crawl_status
+        description: ok, not_found or no_store_url (Data Dictionary §8.3).
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["ok", "not_found", "no_store_url"]
+      - name: crawl_source
+        description: events (id seen in product events) or cart (id only in checkout_success carts).
+      - name: crawled_time_utc
+        description: "When the name was crawled (2026): the name valid then, not in 2020."
+
+  - name: stg_glamira__ip_locations
+    description: >
+      One row per pseudonymized IP of glamira_raw.ip_locations. IP2Location DB3 dated
+      2016-11-29 for events of 2020: country is more reliable than city. Location joined to a
+      visitor is personal data: marts show it only without visitor identifiers.
+    columns:
+      - name: ip_pseudonym
+        description: Pseudonym of the IP (same key and label as stg_glamira__checkout_success.ip_pseudonym). One NULL row (the text 'unknown').
+        data_tests:
+          - unique
+      - name: country_code
+        description: ISO 3166-1 alpha-2 code of the IP's country; NULL unless lookup_status = ok.
+      - name: country_name
+        description: Country name in English.
+      - name: region_name
+        description: Region / state in English.
+      - name: city_name
+        description: City in English; repeats across countries, group with country and region.
+      - name: lookup_status
+        description: ok, not_found, ipv6_not_supported, not_public, invalid, error (Data Dictionary §7.3).
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["ok", "not_found", "ipv6_not_supported", "not_public", "invalid", "error"]
+
+unit_tests:
+  - name: test_stg_checkout_success_typing_and_flags
+    description: >
+      Only checkout_success rows pass; empty order_id becomes NULL and 'NNN.0' becomes 'NNN';
+      host_class and shop_tld follow the host rules; time_stamp is read as Unix seconds (UTC);
+      user agents map to coarse families.
+    model: stg_glamira__checkout_success
+    given:
+      - input: source('glamira_raw', 'summary')
+        rows:
+          - {_id: "e1", collection: "checkout_success", order_id: "100123.0", store_id: "6", current_url: "https://www.glamira.de/checkout/onepage/success/", time_stamp: 1588291200, user_agent: "Mozilla/5.0 (iPhone; CPU iPhone OS 13_4_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/13.1 Mobile/15E148 Safari/604.1"}
+          - {_id: "e2", collection: "checkout_success", order_id: "100124", store_id: "7", current_url: "https://dev2.glamira.co.uk/checkout/", time_stamp: 1588291260, user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/81.0.4044.138 Safari/537.36 Edg/81.0.416.72"}
+          - {_id: "e3", collection: "checkout_success", order_id: "", store_id: "1", current_url: "https://www.ring-paare.de/checkout/", time_stamp: 1588291320, user_agent: "Mozilla/5.0 (Linux; Android 9; SM-T510) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/81.0.4044.117 Safari/537.36"}
+          - {_id: "e4", collection: "view_product_detail", order_id: "999", store_id: "6", current_url: "https://www.glamira.de/x.html", time_stamp: 1588291380, user_agent: "x"}
+    expect:
+      rows:
+        - {event_id: "e1", order_id: "100123", host_class: "production", shop_tld: "de", event_time_utc: "2020-05-01 00:00:00 UTC", device_type: "mobile", os_family: "iOS", browser_family: "Safari"}
+        - {event_id: "e2", order_id: "100124", host_class: "dev_test", shop_tld: "co.uk", event_time_utc: "2020-05-01 00:01:00 UTC", device_type: "desktop", os_family: "Windows", browser_family: "Edge"}
+        - {event_id: "e3", order_id: null, host_class: "other_shop", shop_tld: null, event_time_utc: "2020-05-01 00:02:00 UTC", device_type: "tablet", os_family: "Android", browser_family: "Chrome"}
