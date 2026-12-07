@@ -1,0 +1,267 @@
+version: 2
+
+models:
+  - name: mart_sales_order_line
+    description: >
+      Sales for dashboards, one row per order line (decision log [3.2] 3.2e). Built from
+      fact_sales_order and its dimensions, for people who must not see personal data: no
+      order, customer or line identifiers and no keys; region, city and device combination
+      with fewer than 100 orders shown as 'Other'; time to the hour. Count orders with
+      SUM(order_count), new customers with SUM(new_customer_count). revenue_eur and
+      units_sold already leave out 15 lines with an implausible quantity (about a quarter
+      of revenue if counted). Rows are still order lines, so a rare combination can point
+      to one order: de-identified, not anonymous; use in private dashboards, aggregate
+      before any public use.
+    config:
+      contract:
+        enforced: true
+    data_tests:
+      - no_personal_identifiers
+    columns:
+      - name: order_date
+        data_type: date
+        constraints:
+          - type: not_null
+        description: "Date of the order in the shop's time zone."
+      - name: year_number
+        data_type: int64
+        constraints:
+          - type: not_null
+        description: "Calendar year."
+      - name: month_number
+        data_type: int64
+        constraints:
+          - type: not_null
+        description: "Month, 1-12."
+      - name: month_name
+        data_type: string
+        constraints:
+          - type: not_null
+        description: "Month name in English."
+      - name: year_month
+        data_type: string
+        constraints:
+          - type: not_null
+        description: "yyyy-mm."
+      - name: iso_week_number
+        data_type: int64
+        constraints:
+          - type: not_null
+        description: "ISO 8601 week number."
+      - name: iso_day_of_week
+        data_type: int64
+        constraints:
+          - type: not_null
+        description: "Monday = 1 … Sunday = 7."
+      - name: day_name
+        data_type: string
+        constraints:
+          - type: not_null
+        description: "Day name in English."
+      - name: is_weekend
+        data_type: bool
+        constraints:
+          - type: not_null
+        description: "Saturday or Sunday."
+      - name: order_hour_local
+        data_type: int64
+        constraints:
+          - type: not_null
+        description: "Hour of day (0-23) in the shop's time zone. Minutes and seconds are left out on purpose."
+      - name: shop_domain_name
+        data_type: string
+        constraints:
+          - type: not_null
+        description: "Shop domain, e.g. glamira.de."
+      - name: shop_country_code
+        data_type: string
+        description: "ISO 3166-1 alpha-2 code of the shop's country."
+      - name: shop_country_name
+        data_type: string
+        description: "Shop's country."
+      - name: customer_country_code
+        data_type: string
+        description: "Customer's country by IP lookup (ISO 3166-1 alpha-2); NULL when unknown."
+      - name: customer_country_name
+        data_type: string
+        constraints:
+          - type: not_null
+        description: "Customer's country by IP lookup; 'Unknown' when the lookup found none."
+      - name: customer_region_name
+        data_type: string
+        constraints:
+          - type: not_null
+        description: "Customer's region by IP lookup; 'Other' when the region has fewer than 100 orders (var publication_min_orders)."
+      - name: customer_city_name
+        data_type: string
+        constraints:
+          - type: not_null
+        description: "Customer's city by IP lookup; 'Other' when the city has fewer than 100 orders."
+      - name: device_type
+        data_type: string
+        constraints:
+          - type: not_null
+        description: "desktop, mobile, tablet, …; 'Other' for device combinations with fewer than 100 orders."
+      - name: os_family
+        data_type: string
+        constraints:
+          - type: not_null
+        description: "Operating system family; 'Other' as for device_type."
+      - name: browser_family
+        data_type: string
+        constraints:
+          - type: not_null
+        description: "Browser family; 'Other' as for device_type."
+      - name: product_name
+        data_type: string
+        constraints:
+          - type: not_null
+        description: "English product name (2026 crawl); 'Unknown product (<id>)' when none was found."
+      - name: product_type
+        data_type: string
+        constraints:
+          - type: not_null
+        description: "e.g. wedding_ring, ring, pendant; 'unspecified' when not set."
+      - name: collection_name
+        data_type: string
+        description: "Design collection."
+      - name: target_gender
+        data_type: string
+        constraints:
+          - type: not_null
+        description: "women, men or unspecified."
+      - name: is_free_gift
+        data_type: bool
+        constraints:
+          - type: not_null
+        description: "Free gift line (price 0)."
+      - name: is_merchandise
+        data_type: bool
+        constraints:
+          - type: not_null
+        description: "False for virtual items (shipping, fees)."
+      - name: customer_type
+        data_type: string
+        constraints:
+          - type: not_null
+        description: "registered (order placed logged in) or guest."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["registered", "guest"]
+      - name: customer_order_sequence
+        data_type: string
+        constraints:
+          - type: not_null
+        description: "The order is the customer's 1st, 2nd or 3rd+ in the data (data starts 2020-04-01, so earlier buyers count as new)."
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["1", "2", "3+"]
+      - name: order_has_merchandise
+        data_type: bool
+        constraints:
+          - type: not_null
+        description: "The order holds at least one jewellery item; false for the 869 orders of virtual items only. Filter on it to leave those orders out."
+      - name: is_qty_outlier
+        data_type: bool
+        constraints:
+          - type: not_null
+        description: "Quantity above 10: the line counts 0 in units_sold and revenue; see excluded_outlier_*."
+      - name: has_fx_rate
+        data_type: bool
+        constraints:
+          - type: not_null
+        description: "A rate to EUR exists; when false revenue_eur is NULL (12 currencies the ECB does not publish)."
+      - name: currency_code
+        data_type: string
+        constraints:
+          - type: not_null
+        description: "ISO 4217 currency of revenue_local."
+      - name: line_count
+        data_type: int64
+        constraints:
+          - type: not_null
+        description: "1 per row: SUM gives order lines."
+      - name: order_count
+        data_type: int64
+        constraints:
+          - type: not_null
+        description: "1 on the first line of each order, else 0: SUM gives orders for filters on date, shop, place, device or customer. Not for 'orders containing product X' (use line_count)."
+      - name: new_customer_count
+        data_type: int64
+        constraints:
+          - type: not_null
+        description: "1 on the first line of a customer's first order in the data, else 0: SUM gives new customers."
+      - name: units_sold
+        data_type: int64
+        constraints:
+          - type: not_null
+        description: "Quantity, 0 for quantity outliers."
+      - name: revenue_local
+        data_type: numeric(18,2)
+        description: "Line amount in the shop's currency, 0 for quantity outliers, NULL when the price could not be read (1 line). Add up only within one currency_code."
+      - name: revenue_eur
+        data_type: numeric(18,2)
+        description: "Line amount in EUR (ECB monthly average of the local month), 0 for quantity outliers, NULL when has_fx_rate is false or the price could not be read (1 line). Adds up across shops."
+        data_tests:
+          - not_null:
+              config:
+                where: "has_fx_rate AND revenue_local IS NOT NULL"
+      - name: excluded_outlier_units
+        data_type: int64
+        constraints:
+          - type: not_null
+        description: "Quantity of a quantity-outlier line, else 0."
+      - name: excluded_outlier_revenue_eur
+        data_type: numeric(18,2)
+        description: "EUR amount of a quantity-outlier line, else 0."
+
+unit_tests:
+  - name: test_mart_generalisation_counters_outliers
+    description: >
+      With the publication threshold set to 2 orders: a city, region and device
+      combination with 2 orders keep their names, those with 1 order become 'Other';
+      order_count is 1 on the first line only; a new customer is counted once; an order
+      of virtual items only has order_has_merchandise false; a quantity outlier counts 0
+      in units_sold and revenue and shows in the excluded columns.
+    model: mart_sales_order_line
+    overrides:
+      vars:
+        publication_min_orders: 2
+    given:
+      - input: ref('fact_sales_order')
+        rows:
+          - {order_id: "A", line_number: 1, order_date_key: 20200410, store_key: 1, location_key: 10, device_key: 20, product_key: 30, order_date_local: "2020-04-10", order_hour_local: 9, order_qty: 1, sales_amount: 100.00, sales_amount_eur: 100.00, currency_code: "EUR", has_fx_rate: true, is_qty_outlier: false}
+          - {order_id: "A", line_number: 2, order_date_key: 20200410, store_key: 1, location_key: 10, device_key: 20, product_key: 31, order_date_local: "2020-04-10", order_hour_local: 9, order_qty: 1, sales_amount: 5.00, sales_amount_eur: 5.00, currency_code: "EUR", has_fx_rate: true, is_qty_outlier: false}
+          - {order_id: "B", line_number: 1, order_date_key: 20200410, store_key: 1, location_key: 10, device_key: 20, product_key: 30, order_date_local: "2020-04-10", order_hour_local: 10, order_qty: 12, sales_amount: 1200.00, sales_amount_eur: 1200.00, currency_code: "EUR", has_fx_rate: true, is_qty_outlier: true}
+          - {order_id: "C", line_number: 1, order_date_key: 20200410, store_key: 1, location_key: 11, device_key: 21, product_key: 31, order_date_local: "2020-04-10", order_hour_local: 11, order_qty: 1, sales_amount: 5.00, sales_amount_eur: 5.00, currency_code: "EUR", has_fx_rate: true, is_qty_outlier: false}
+      - input: ref('dim_date')
+        rows:
+          - {date_key: 20200410, year_number: 2020, month_number: 4, month_name: "April", year_month: "2020-04", iso_week_number: 15, iso_day_of_week: 5, day_name: "Friday", is_weekend: false}
+      - input: ref('dim_store')
+        rows:
+          - {store_key: 1, shop_domain_name: "glamira.de", shop_country_code: "DE", shop_country_name: "Germany"}
+      - input: ref('dim_location')
+        rows:
+          - {location_key: 10, country_code: "DE", country_name: "Germany", region_name: "Berlin", city_name: "Berlin"}
+          - {location_key: 11, country_code: "DE", country_name: "Germany", region_name: "Saarland", city_name: "Homburg"}
+      - input: ref('dim_device')
+        rows:
+          - {device_key: 20, device_type: "mobile", os_family: "iOS", browser_family: "Safari"}
+          - {device_key: 21, device_type: "desktop", os_family: "Linux", browser_family: "Firefox"}
+      - input: ref('dim_product')
+        rows:
+          - {product_key: 30, product_name: "Ring", product_type: "ring", target_gender: "women", is_free_gift: false, is_merchandise: true}
+          - {product_key: 31, product_name: "Shipping", product_type: "unspecified", target_gender: "unspecified", is_free_gift: false, is_merchandise: false}
+      - input: ref('int_glamira__orders')
+        rows:
+          - {order_id: "A", customer_type: "registered", customer_order_number: 1}
+          - {order_id: "B", customer_type: "registered", customer_order_number: 2}
+          - {order_id: "C", customer_type: "guest", customer_order_number: 1}
+    expect:
+      rows:
+        - {order_hour_local: 9, customer_city_name: "Berlin", customer_region_name: "Berlin", device_type: "mobile", order_has_merchandise: true, customer_order_sequence: "1", order_count: 1, new_customer_count: 1, units_sold: 1, revenue_eur: 100.00, excluded_outlier_units: 0, excluded_outlier_revenue_eur: 0}
+        - {order_hour_local: 9, customer_city_name: "Berlin", customer_region_name: "Berlin", device_type: "mobile", order_has_merchandise: true, customer_order_sequence: "1", order_count: 0, new_customer_count: 0, units_sold: 1, revenue_eur: 5.00, excluded_outlier_units: 0, excluded_outlier_revenue_eur: 0}
+        - {order_hour_local: 10, customer_city_name: "Berlin", customer_region_name: "Berlin", device_type: "mobile", order_has_merchandise: true, customer_order_sequence: "2", order_count: 1, new_customer_count: 0, units_sold: 0, revenue_eur: 0, excluded_outlier_units: 12, excluded_outlier_revenue_eur: 1200.00}
+        - {order_hour_local: 11, customer_city_name: "Other", customer_region_name: "Other", device_type: "Other", order_has_merchandise: false, customer_order_sequence: "1", order_count: 1, new_customer_count: 1, units_sold: 1, revenue_eur: 5.00, excluded_outlier_units: 0, excluded_outlier_revenue_eur: 0}

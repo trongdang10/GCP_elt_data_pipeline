@@ -32,6 +32,9 @@ vars:
   # Incremental runs of fact_sales_order rebuild the days from the latest built day
   # minus this many days, to take in late events and time zone shifts (E2).
   fact_lookback_days: 3
+  # Publication threshold (decision log [2.7] P5, [3.2] 3.2e M3): in the mart, a region,
+  # city or device combination with fewer orders than this is shown as 'Other'.
+  publication_min_orders: 100
 
 # A model's layer comes from its folder. Full dataset names, no implicit prefix:
 # in prod, macros/generate_schema_name.sql uses them as they are; in dev every
@@ -56,6 +59,10 @@ models:
     mart:
       +schema: glamira_mart
       +materialized: table
+      # No identifiers, quasi-identifiers generalised, but rows are order lines, so a rare
+      # combination can still single out an order: de-identified, not anonymous (3.2e M9).
+      +labels:
+        personal_data: deidentified
 
 # Hand-maintained reference data (shop domains, currency symbols, FX rates) sits with
 # the staging layer: it is input to the models, like a source.
