@@ -1,6 +1,6 @@
 # Data Dictionary: MongoDB database `glamira` and BigQuery raw layer `glamira_raw`
 
-Tracking data of the Glamira jewellery web shops and the data derived from it in Phase 1. This dictionary describes every field as stored in MongoDB (§1–§8), how it looks in the BigQuery raw layer after the Phase 2 export and load (§6, §9), and the issues to handle in dbt (Phase 3).
+Tracking data of the Glamira jewellery web shops and the data derived from it in Phase 1. This dictionary describes every field as stored in MongoDB (§1–§8), how it looks in the BigQuery raw layer after the Phase 2 export and load (§6, §9), the issues to handle in dbt (Phase 3), and the profiling, reconciliation, event filtering and retention rules decided in Phase 2 (§10).
 
 | Collection | Records | Content | Produced by | Sections |
 |---|---:|---|---|---|
@@ -189,13 +189,14 @@ cart_products[]
 | 2 | Same key, different types across structures | `product_id` string vs `cart_products.product_id` int; `option.option_id` string vs `cart_products.option.option_id` int | Cast both sides to one type before joins |
 | 3 | Prices stored as text in several number formats | `1 278,00`, `364,00`, `880.00`, `2,496.00` | Parse per store locale into DECIMAL(18,2); test no row fails to parse |
 | 4 | Currency stored as symbols | `€`, `£`, `zł`, `kr`, `CHF` | Map to ISO 4217; resolve `kr` with `store_id` |
-| 5 | Booleans stored as text | `show_recommendation` = `"true"` / `"false"` | Cast to BOOL |
+| 5 | Booleans stored as text | `show_recommendation` = `"true"` / `"false"`; 159 events hold 140 other free-text values (§10.3) | Cast to BOOL; other values → NULL |
 | 6 | Empty strings instead of NULL | `user_id_db` empty in 39,440,191 records (95.2%); `email_address` empty or null in 39,443,921 (95.2%); `checkout` / `checkout_success` `order_id` empty in 88,540; many `option.*` values empty | Already NULL in BigQuery for the 4 pseudonymized fields (§6); `NULLIF(x, '')` in staging for the others |
 | 7 | Mostly empty fields | `cat_id` non-null in 258 of the 12,043,106 records that have it | Drop or document as unused |
 | 8 | Field names that need renaming | `option.category id` (space), `option.Kollektion` (capital letter) | Rename on load |
 | 9 | Very frequent visitors | one IP has 63,448 events; one `device_id` has 20,902 | Investigate bots before traffic metrics |
 | 10 | No index on `collection` | every filter by event type is a full collection scan | Irrelevant after loading to BigQuery (partition / cluster there) |
 | 11 | Placeholder text instead of a missing IP | `ip` = `unknown` in 6 records (5 `view_listing_page`, 1 `view_product_detail`); `lookup_status = invalid` in §7 | Already NULL in BigQuery (Phase 2 export) |
+| 12 | Events from test environments and from another shop | 72,061 events on dev / test hosts (83 `checkout_success`) and 232,556 on `ring-paare` (241 `checkout_success`): 1.25% of all orders | Flag in staging, keep only `production` in facts (§10.4) |
 
 ## 6. Sensitive fields (both collections)
 
@@ -212,7 +213,7 @@ The Phase 2 export (`scripts/11_export_to_gcs.py`, commit `8c4abbe`, run `202612
 | `key_search` | free text, may contain personal data | Exported as it is; scan found 0 e-mail-like and 0 IPv4-like values. Not exposed raw in marts; aggregate or drop |
 | `user_agent` | quasi-identifier | Exported as it is; keep parsed attributes (device, OS, browser) only in marts |
 | `order_id`, `_id` | record identifiers | Exported as they are; values not published in documentation |
-| `current_url`, `referrer_url` | query strings may contain personal data | **Query string and fragment removed** in the export; 92 `referrer_url` values still contain an IPv4-like text (to check in Phase 2 step 2.6) |
+| `current_url`, `referrer_url` | query strings may contain personal data | **Query string and fragment removed** in the export; 92 `referrer_url` values contain an IPv4-like text: all 92 are the host of the URL (87 private or loopback addresses, 5 public), none in a path or parameter; analyses group them as `(IPv4 host)` and never list them (§10.4) |
 
 **Pseudonym.** HMAC-SHA256 with a 32-byte key kept in Secret Manager (`pseudonym-hmac-key`, version 1, one version for the whole project), input = field label + byte `0x00` + normalized value, written as 64 lowercase hex characters. The label makes the same text in two fields give two different pseudonyms; `summary.ip` and `ip_locations._id` share the label `ip` on purpose. Missing values stay NULL, so they never turn into one shared pseudonym. Without the key a pseudonym cannot be reversed by trying all IPv4 addresses or a list of e-mails; **with the key it can**, so pseudonymized data is still personal data (GDPR) and the raw layer stays restricted.
 
@@ -454,3 +455,107 @@ Tested on `glamira_sandbox` on 2026-12-06 (decision log 2.5d):
 | `scripts/12_load_to_bigquery.py --replace` on the clustered table | 100,000 rows (not 200,000), clustering kept |
 | Two events at the same moment (one instance) | The second waited or got HTTP 429 and was delivered again within a second; none lost |
 | `glamira_raw` during the tests | Unchanged |
+
+## 10. Profiling, reconciliation and data rules (Phase 2)
+
+Phase 2 step 2.6 (2026-12-06 / 07) tested the pipeline end to end, profiled the raw layer and checked it against MongoDB and against the export of the first project run. §10.1–§10.3 report what was measured; §10.4 and §10.5 are the rules decided from it, for the Phase 3 models and for keeping data.
+
+### 10.1 Column profile: `glamira_audit.column_profile`
+
+| Item | Value |
+|---|---|
+| Table | `glamira-elt-2026.glamira_audit.column_profile`, location `europe-west1`. One row per profile run, table, group and column; every column is described in `schemas/bigquery/glamira_audit/column_profile.json` |
+| Made by | `scripts/13_profile_bigquery.py` (README step 13). Every query is dry-run first; a run stops before any query if it would read more than `--max-gib` (default 30). A run id that already has rows for a table is refused, so rows are never duplicated |
+| Runs | `20261206T222424Z`: `product_names` (16 rows) and `ip_locations` (8 rows), 0.44 GiB read. `20261206T223522Z`: `summary`, 916 rows = 32 columns for each of 28 groups (27 event types and `__all__`) + the 5 fields inside `cart_products` for the 4 groups that have it; 21.93 GiB read in one scan per query (`GROUPING SETS`), 388 s |
+| Measures | non-null / null, empty strings, exact distinct count, length, values that cast to `INT64` / `FLOAT64` / `BOOL`, pseudonym format, min / max, true / false, JSON types, array sizes, top 10 values |
+| What may be published | Columns classified **sensitive** (pseudonyms, ids, URLs, user agent, search text, IP region and city) get counts only; a column missing from the classification counts as sensitive. Top values of **general** columns are kept only if seen in at least **100** rows of the group (small-cell suppression), filtered inside BigQuery. Rows written before this rule were cleaned on 2026-12-07 with `sql/maintenance/2.6c_suppress_small_top_values.sql` (98 rows changed) |
+| Recovery window | Time travel of `glamira_audit` set to 48 hours (the minimum) |
+
+Example: how `order_id` looks per event type.
+
+```sql
+SELECT
+    collection_group
+  , non_null_count
+  , empty_string_count
+  , int_castable_count
+  , float_castable_count
+FROM `glamira-elt-2026.glamira_audit.column_profile`
+WHERE
+    profile_run_id = '20261206T223522Z'
+    AND table_name = 'summary'
+    AND column_name = 'order_id'
+    AND non_null_count > 0
+ORDER BY collection_group
+```
+
+A later export can be profiled under a new run id and compared with these rows column by column (drift between runs).
+
+### 10.2 Reconciliation
+
+| Check | Method | Result |
+|---|---|---|
+| End to end: export → GCS → Cloud Function → BigQuery | The 42 `summary` parts of run `20261206` copied under run `sample-04`; the manifest triggered the function, which replaced the table in `glamira_sandbox` | 41,432,473 rows; `COUNT(DISTINCT _id)` and `BIT_XOR(FARM_FINGERPRINT(_id))` equal to `glamira_raw.summary`; load job 69 s |
+| MongoDB (profile of §1–§5) ↔ BigQuery (§10.1) | Non-null count and types per event type and field | 28 / 28 groups with the same rows; 916 pairs: 857 equal, 59 differ as the export rules R1–R4 below say, 0 unexplained |
+| Export of the first project run (December 2025) ↔ this export | Per event type and field: non-null count and a 60-bit checksum of MD5(`_id`, value), computed on each side; no row left its machine | Rows and `_id` sets equal; 1,522 of 1,539 cells equal (every comparable value, URLs after cutting the query string). The 17 others are all `option`: the first run held an **empty array** in 29,340,419 events, which lost the options of 22,208,495 events and added the field to 7,131,924 events that never had it. **This export matches the source dump.** The first run's files were deleted on 2026-12-07 |
+
+Expected differences between MongoDB and BigQuery (what the export changes on purpose):
+
+| Rule | Field | MongoDB | BigQuery | Records |
+|---|---|---|---|---:|
+| R1 | `email_address` | empty string | NULL (no pseudonym for a missing value, §6) | 39,443,524 |
+| R2 | `user_id_db` | empty string | NULL | 39,440,191 |
+| R3 | `ip` | `unknown` | NULL | 6 |
+| R4 | `cart_products` | empty array | no elements: a `REPEATED` field cannot tell an empty array from a missing field. In `view_shopping_cart` an empty array means an empty cart | 92,714 (`view_shopping_cart`); elements 822,438 on both sides |
+
+### 10.3 Data quality findings
+
+Grouped by data quality dimension; the issues already listed in §5 are not repeated.
+
+| Dimension | Finding | Handling in Phase 3 |
+|---|---|---|
+| Uniqueness | `product_names`: 18,750 SKUs but 18,725 distinct names: 25 names are shared by different products | `dim_product` keyed by `product_id`, never by name |
+| Completeness | `product_names.category_name` in 242 of 19,511 products (1.2%); `gender` NULL in 27%. `ip_locations`: 38,242 IPs without a country (§7.3) | Do not build reports on `category_name`; show "unknown" countries as their own value |
+| Validity | `price` casts to `FLOAT64` in 45,785 of 186,590 values (the rest use locale formats, §5 #3). `show_recommendation`: 159 events in 5 page-view event types hold 140 free-text values instead of `true` / `false`. `resolution`: 239 values are a bare number, not `WxH` | Parse `price` per store locale and test that every value parses; other `show_recommendation` values → NULL |
+| Consistency | `order_id` is numeric in exactly the 26,079 `checkout_success` events, 9,963 of them written `….0` (§9.2). `product_id`, `store_id`, `viewing_product_id`, `recommendation_product_id` cast to `INT64` in 100% of values. `utm_source` / `utm_medium` hold the bool `false` about 10.85 million times | Cast in staging; `false` → NULL |
+| Referential integrity | Product references → `product_names`: **0 missing in `checkout_success`** and in every single-value product column except `sorting_relevance_click_action` (2 references, 1 id). Cart lines miss in `view_shopping_cart` (663 references, 45 ids) and `checkout` (33, 9). 97.8–98.9% of references per event type have a product name | dbt `relationships` test on the order fact (expect 0); a missing name shows as "unknown product" |
+| Representativeness | Test and other-shop traffic (§10.4) | Filter in facts |
+
+### 10.4 Which events count: `host_class`
+
+Each event is classified by the host of `current_url` (`LOWER(NET.HOST(current_url))`), with the first matching rule winning (`sql/analyses/2.6c_m2_current_host.sql`):
+
+| Class | Rule | Hosts | Events | `checkout_success` |
+|---|---|---:|---:|---:|
+| `no_url` | no host | — | 1,178 | 2 |
+| `dev_test` | `localhost`, `*.local`, an IPv4 address, or a label `test.`, `dev….`, `stage.`, `staging.`, `preprod.`, `uat.` | 9 | 72,061 | 83 |
+| `other_shop` | a label `ring-paare.` | 1 | 232,556 | 241 |
+| `production` | `….glamira.<tld>` | 93 | 41,125,528 | 25,753 |
+| `other` | anything else (translated pages, pages saved on a device, intranet names) | 437 | 1,150 | 0 |
+| Total | | 541 | 41,432,473 | 26,079 |
+
+Test traffic is 0.17% of all events but 9.9% of `view_sorting_relevance`. Without a filter, order counts would be 1.25% too high (326 orders).
+
+Rules (decided 2026-12-07):
+
+- **Raw stays as loaded.** Staging adds `host_class` to every event (one dbt macro, Phase 3).
+- **Facts keep only `production`** (an allow-list): a new test host is left out automatically. The price: an order on a new production host is left out too, so a dbt test warns when the share of `checkout_success` outside `production` goes above 2% (now 1.25%).
+- **`ring-paare` is left out of the Glamira facts.** This is an assumption, not confirmed by a data owner: it is another shop on the same tracking system, and 317 products appear only there: they have no Glamira store URL and so no crawled name (§8). Changing it is one line in the macro.
+- **Definition.** An order is a `checkout_success` event whose `current_url` host is in class `production`.
+- **Limitation.** A test order placed on a production domain cannot be told apart by host.
+
+### 10.5 Retention
+
+Pseudonymized data is still personal data (§6), so every copy has an end date or a review date (GDPR Art. 5(1)(e), storage limitation). The bucket rules are kept in `config/gcs/raw_bucket_lifecycle.json`.
+
+| Copy | Content | Kept until | How |
+|---|---|---|---|
+| Source dump `glamira_ubl_oct2019_nov2019.tar.gz` in the raw bucket | raw, personal data | 180 days after upload (about 2027-05-29) | bucket lifecycle rule, then 7 days of soft delete |
+| Export parts and manifests `export/<run_id>/` | pseudonymized | 30 days after they are written (run `20261206`: about 2027-01-05) | bucket lifecycle rule, then 7 days of soft delete; also applies to later runs |
+| MongoDB on the VM disk | raw, personal data | end of Phase 2 | VM and disk deleted by hand; MongoDB can be rebuilt from the dump in about 12 minutes |
+| `glamira_raw` tables | pseudonymized | end of Phase 3; review on 2027-06-06 | dataset label `retention_review`; no automatic expiration |
+| `glamira_sandbox` tables | samples, pseudonymized | 1 day | default table expiration |
+| `glamira_audit.column_profile` | counts; top values seen in ≥ 100 rows | as long as the project | — |
+| One offline copy of the source dump on the maintainer's encrypted laptop | raw, personal data | review on 2027-06-06 | for rerunning this pipeline only |
+
+Deleted data stays recoverable for a while: BigQuery time travel (7 days; 48 hours for `glamira_audit`) and fail-safe (7 days), GCS soft delete (7 days). A request to erase data has to wait for or account for these windows.
