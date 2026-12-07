@@ -1,0 +1,313 @@
+version: 2
+
+models:
+  - name: int_glamira__orders
+    description: >
+      One row per order. An order is a checkout_success event on a production host;
+      repeated events of the same order_id keep the earliest (decision log [2.6d] Q1,
+      [3.2] Q2). Resolves the shop's local time and the keys of store, customer, device,
+      location and date, so the visitor IP pseudonym stops here. Holds pseudonyms
+      (customer_id): personal data, core only.
+    columns:
+      - name: order_id
+        description: Shop order number (natural key of the order).
+        data_tests:
+          - unique
+          - not_null
+      - name: event_id
+        description: The checkout_success event kept for the order (the earliest).
+        data_tests:
+          - unique
+          - not_null
+      - name: order_event_count
+        description: Production checkout_success events with this order_id; above 1 means repeated events were removed.
+        data_tests:
+          - not_null
+          - positive_value
+      - name: store_id
+        description: Shop configuration id.
+      - name: store_key
+        description: Key of dim_store.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_store')
+                field: store_key
+      - name: order_time_utc
+        description: Time of the order, UTC.
+        data_tests:
+          - not_null
+      - name: order_time_local
+        description: Time of the order in the shop's time zone (seed shop_domains).
+      - name: order_date_local
+        description: Date of the order in the shop's time zone.
+      - name: order_date_key
+        description: Key of dim_date (yyyymmdd of order_date_local).
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_key
+      - name: order_hour_local
+        description: Hour of day (0-23) in the shop's time zone.
+      - name: customer_id
+        description: Pseudonym of the account (registered) or of the device (guest).
+        data_tests:
+          - not_null
+      - name: customer_key
+        description: Key of dim_customer.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_customer')
+                field: customer_key
+      - name: customer_type
+        description: registered (order placed logged in) or guest.
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: ["registered", "guest"]
+      - name: customer_order_number
+        description: 1 for the customer's first order in the data, 2 for the second, … (no look-ahead).
+        data_tests:
+          - not_null
+          - positive_value
+      - name: device_key
+        description: Key of dim_device.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_device')
+                field: device_key
+      - name: ip_lookup_status
+        description: Outcome of the IP lookup for the order's IP (ok, not_found, ...).
+      - name: location_key
+        description: Key of dim_location; -1 when the IP lookup found no place.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_location')
+                field: location_key
+
+  - name: dim_store
+    description: >
+      WHERE (shop): one row per store_id with production orders, plus Unknown (-1). The
+      store's shop domain is the suffix with most of its production checkout events;
+      country, ISO 4217 currency and time zone come from seed shop_domains.
+    columns:
+      - name: store_key
+        description: Surrogate key (FARM_FINGERPRINT of store_id); -1 = Unknown.
+        data_tests:
+          - unique
+          - not_null
+      - name: store_id
+        description: Shop configuration id (natural key).
+        data_tests:
+          - unique
+          - not_null:
+              config:
+                where: "store_key <> -1"
+      - name: shop_tld
+        description: Main domain suffix of the store, e.g. de, co.uk.
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('shop_domains')
+                field: tld
+      - name: shop_domain_name
+        description: Main shop domain, e.g. glamira.de.
+      - name: shop_country_code
+        description: ISO 3166-1 alpha-2 code of the shop's country.
+      - name: shop_country_name
+        description: Shop's country.
+      - name: currency_code
+        description: ISO 4217 currency of the store's prices.
+        data_tests:
+          - not_null:
+              config:
+                where: "store_key <> -1"
+      - name: time_zone
+        description: IANA time zone used for local order times.
+        data_tests:
+          - not_null
+      - name: tld_count
+        description: Number of distinct domain suffixes the store's production events came from (above 1 = some checkouts on another domain).
+
+  - name: dim_customer
+    description: >
+      WHO: one row per customer with at least one order, plus Unknown (-1). A customer is
+      the account when the order was placed logged in, else the device (decision log [3.2]
+      3.2c C1); guests who change device count several times, so repeat rates are a lower
+      bound. customer_id is a pseudonym: personal data, core only, never in the mart.
+    columns:
+      - name: customer_key
+        description: Surrogate key (FARM_FINGERPRINT of customer_id); -1 = Unknown.
+        data_tests:
+          - unique
+          - not_null
+      - name: customer_id
+        description: Pseudonym of the account or device (HMAC-SHA256).
+        data_tests:
+          - unique
+      - name: customer_type
+        description: registered, guest or unknown.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["registered", "guest", "unknown"]
+      - name: first_order_date
+        description: Local date of the customer's first order in the data.
+
+  - name: dim_location
+    description: >
+      WHERE (customer): one row per country + region + city found by the IP lookup, plus
+      Unknown (-1). No visitor identifier. IP2Location DB3 dated 2016-11-29 for events of
+      2020; the place is where the connection leaves the network, not where the person is.
+      Attribution: IP2Location (https://www.ip2location.com).
+    columns:
+      - name: location_key
+        description: Surrogate key of country_code + region + city (raw values, before 'Unknown' is filled in); -1 = Unknown.
+        data_tests:
+          - unique
+          - not_null
+      - name: country_code
+        description: ISO 3166-1 alpha-2 code.
+      - name: country_name
+        description: Country in English.
+        data_tests:
+          - not_null
+      - name: region_name
+        description: Region / state in English; 'Unknown' when the lookup gave none.
+      - name: city_name
+        description: City in English; 'Unknown' when the lookup gave none. Repeats across countries.
+
+  - name: dim_device
+    description: >
+      HOW: junk dimension of coarse user-agent families (device type, OS family, browser
+      family) seen in checkout_success events, plus Unknown (-1). No versions.
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination: ["device_type", "os_family", "browser_family"]
+    columns:
+      - name: device_key
+        description: Surrogate key of the three families; -1 = Unknown.
+        data_tests:
+          - unique
+          - not_null
+      - name: device_type
+        description: desktop, mobile, tablet, bot or unknown.
+      - name: os_family
+        description: Operating system family.
+      - name: browser_family
+        description: Browser family; in-app = browser inside a social app.
+      - name: is_bot
+        description: The user agent looks like a crawler.
+
+  - name: dim_product
+    description: >
+      WHAT: one row per crawled product id, plus Unknown (-1). Names crawled in 2026 (SCD
+      type 1). Flags from Data Dictionary §8.4: free gifts and non-jewellery items.
+    columns:
+      - name: product_key
+        description: Surrogate key (FARM_FINGERPRINT of product_id); -1 = Unknown.
+        data_tests:
+          - unique
+          - not_null
+      - name: product_id
+        description: Catalog id (natural key).
+        data_tests:
+          - unique
+      - name: product_name
+        description: English product name; 'Unknown product (<id>)' when the crawl found none.
+        data_tests:
+          - not_null
+      - name: sku
+        description: Stock keeping unit.
+      - name: product_type
+        description: e.g. wedding_ring, ring, pendant; 'unspecified' when not set. 'collier' kept as it is (may mean necklace, not confirmed).
+      - name: catalog_item_type
+        description: simple, product_set, virtual or deposit.
+      - name: collection_name
+        description: Design collection.
+      - name: target_gender
+        description: women, men or unspecified.
+      - name: crawl_status
+        description: ok, not_found or no_store_url.
+      - name: has_product_name
+        description: The crawl found a name.
+      - name: is_free_gift
+        description: Free gift (sku starting fp- or name starting 'free ', case-insensitive).
+        data_tests:
+          - not_null
+      - name: is_merchandise
+        description: False for shipping, deposit and fee items (type virtual / deposit).
+        data_tests:
+          - not_null
+
+  - name: dim_date
+    description: WHEN, one row per day of 2020 plus Unknown (-1). ISO weeks and days (Monday = 1).
+    columns:
+      - name: date_key
+        description: yyyymmdd as integer; -1 = Unknown.
+        data_tests:
+          - unique
+          - not_null
+      - name: full_date
+        description: The calendar day.
+        data_tests:
+          - unique
+      - name: year_number
+        description: Calendar year.
+      - name: quarter_number
+        description: Calendar quarter, 1-4.
+      - name: month_number
+        description: Month, 1-12.
+      - name: month_name
+        description: Month name in English, e.g. May.
+      - name: year_month
+        description: yyyy-mm, for monthly charts.
+      - name: iso_week_number
+        description: ISO 8601 week number (weeks start on Monday).
+      - name: iso_day_of_week
+        description: Monday = 1 … Sunday = 7.
+      - name: day_name
+        description: Day name in English, e.g. Monday.
+      - name: is_weekend
+        description: Saturday or Sunday.
+
+unit_tests:
+  - name: test_int_orders_definition
+    description: >
+      Only production events count; a repeated order keeps its earliest event and counts its
+      events; guests are identified by device, registered customers by account; the customer
+      order number follows time; local date and hour use the store's time zone (an order at
+      22:30 UTC in Berlin falls on the next day); an IP not found gets the Unknown location (-1); a found one gets the key of
+      its country + region + city (value fixed here, so a change to dim_key shows up).
+    model: int_glamira__orders
+    given:
+      - input: ref('stg_glamira__checkout_success')
+        rows:
+          - {event_id: "e1", order_id: "A", store_id: "6", host_class: "production", event_time_utc: "2020-05-01 23:00:00", user_id: "u1", device_id: "d1", ip_pseudonym: "p1", device_type: "mobile", os_family: "iOS", browser_family: "Safari"}
+          - {event_id: "e2", order_id: "A", store_id: "6", host_class: "production", event_time_utc: "2020-05-01 22:30:00", user_id: "u1", device_id: "d1", ip_pseudonym: "p1", device_type: "mobile", os_family: "iOS", browser_family: "Safari"}
+          - {event_id: "e3", order_id: "B", store_id: "6", host_class: "dev_test", event_time_utc: "2020-05-02 10:00:00", user_id: null, device_id: "d9", ip_pseudonym: "p1", device_type: "desktop", os_family: "Windows", browser_family: "Chrome"}
+          - {event_id: "e4", order_id: "C", store_id: "6", host_class: "production", event_time_utc: "2020-05-03 08:00:00", user_id: null, device_id: "d2", ip_pseudonym: "p2", device_type: "desktop", os_family: "Windows", browser_family: "Chrome"}
+          - {event_id: "e5", order_id: "D", store_id: "6", host_class: "production", event_time_utc: "2020-05-04 08:00:00", user_id: "u1", device_id: "d3", ip_pseudonym: "p1", device_type: "desktop", os_family: "macOS", browser_family: "Safari"}
+      - input: ref('dim_store')
+        rows:
+          - {store_key: 111, store_id: "6", time_zone: "Europe/Berlin"}
+      - input: ref('stg_glamira__ip_locations')
+        rows:
+          - {ip_pseudonym: "p1", country_code: "DE", region_name: "Berlin", city_name: "Berlin", lookup_status: "ok"}
+          - {ip_pseudonym: "p2", country_code: null, region_name: null, city_name: null, lookup_status: "not_found"}
+    expect:
+      rows:
+        - {order_id: "A", event_id: "e2", order_event_count: 2, store_key: 111, order_date_key: 20200502, order_hour_local: 0, customer_id: "u1", customer_type: "registered", customer_order_number: 1, ip_lookup_status: "ok", location_key: 2630553052410520800}
+        - {order_id: "C", event_id: "e4", order_event_count: 1, store_key: 111, order_date_key: 20200503, order_hour_local: 10, customer_id: "d2", customer_type: "guest", customer_order_number: 1, ip_lookup_status: "not_found", location_key: -1}
+        - {order_id: "D", event_id: "e5", order_event_count: 1, store_key: 111, order_date_key: 20200504, order_hour_local: 10, customer_id: "u1", customer_type: "registered", customer_order_number: 2, ip_lookup_status: "ok", location_key: 2630553052410520800}

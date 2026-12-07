@@ -40,6 +40,10 @@ models:
     core:
       +schema: glamira_core
       +materialized: table
+      # Table-level classification (decision log [3.2] 3.2c C9): dims without identifiers
+      # are 'none'; int_glamira__orders and dim_customer override it with 'pseudonymized'.
+      +labels:
+        personal_data: none
     mart:
       +schema: glamira_mart
       +materialized: table
