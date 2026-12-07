@@ -1,6 +1,6 @@
 {{ config(severity='warn') }}
 
--- Shop currencies without a rate for each of the three months: their EUR amounts will be NULL.
+-- Shop currencies without a rate for each month of the seed (March to June 2020): their EUR amounts will be NULL.
 -- Expected to warn for the 12 currencies the ECB does not publish (seed description);
 -- a currency outside that list showing up here means the seed is incomplete.
 WITH months AS (

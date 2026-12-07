@@ -24,6 +24,15 @@ flags:
 query-comment:
   job-label: true
 
+# Business thresholds of the models, in one visible place (decision log [3.2] 3.2d).
+# Changing one changes rows already built: rebuild fact_sales_order with --full-refresh.
+vars:
+  # Order lines with a quantity above this are flagged is_qty_outlier (D3).
+  qty_outlier_threshold: 10
+  # Incremental runs of fact_sales_order rebuild the days from the latest built day
+  # minus this many days, to take in late events and time zone shifts (E2).
+  fact_lookback_days: 3
+
 # A model's layer comes from its folder. Full dataset names, no implicit prefix:
 # in prod, macros/generate_schema_name.sql uses them as they are; in dev every
 # model goes to the target dataset (glamira_dbt_dev).

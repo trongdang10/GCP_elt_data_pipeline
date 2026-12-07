@@ -71,8 +71,10 @@ seeds:
 
   - name: fx_rates_monthly
     description: >
-      Monthly average euro reference rates for April, May and June 2020, used to convert
-      order amounts to EUR (amount_eur = amount / units_per_eur). Source: ECB Data Portal,
+      Monthly average euro reference rates for March to June 2020, used to convert order
+      amounts to EUR (amount_eur = amount / units_per_eur). March is needed because orders
+      placed early on 2020-04-01 UTC fall on 2020-03-31 in the Americas, and the rate month
+      follows the shop's local date (decision log [3.2] 3.2d D5a). Source: ECB Data Portal,
       series EXR.M.<currency>.EUR.SP00.A, retrieved 2026-12-07. AED and BOB are derived from
       the USD rate and their fixed USD rates; EUR is 1. Currencies the ECB does not publish
       (CLP, COP, CRC, DOP, GTQ, KWD, MDL, PEN, PYG, RSD, UYU, VND) have no row: their
@@ -99,7 +101,7 @@ seeds:
           - not_null
           - accepted_values:
               arguments:
-                values: ["2020-04-01", "2020-05-01", "2020-06-01"]
+                values: ["2020-03-01", "2020-04-01", "2020-05-01", "2020-06-01"]
                 quote: true
       - name: units_per_eur
         description: Units of the currency for 1 EUR, monthly average (6 decimals).

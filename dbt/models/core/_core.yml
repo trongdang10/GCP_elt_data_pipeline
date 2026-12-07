@@ -94,6 +94,143 @@ models:
                 to: ref('dim_location')
                 field: location_key
 
+  - name: fact_sales_order
+    description: >
+      Sales, one row per order line (decision log [3.2] Q1, 3.2d). Orders are those of
+      int_glamira__orders (production host, repeated events removed). Amounts are in the
+      store's currency and in EUR (ECB monthly average of the month of the shop's local
+      date; NULL when the ECB publishes no rate). Free gifts (price 0) and non-jewellery
+      lines are kept: their flags are in dim_product. Lines with an implausible quantity are
+      kept and flagged is_qty_outlier: leave them out of revenue (one such line held about
+      a quarter of EUR revenue when written). Incremental, partitioned by order_date_local:
+      rebuild with --full-refresh after changing a rule, a threshold or the FX seed. Holds
+      pseudonyms (customer_key, order_id): personal data, core only.
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination: ["order_id", "line_number"]
+    columns:
+      - name: sales_order_line_key
+        description: Surrogate key of the line (FARM_FINGERPRINT of order_id + line_number).
+        data_tests:
+          - unique
+          - not_null
+      - name: order_id
+        description: Shop order number (degenerate dimension); count orders with COUNT(DISTINCT order_id).
+        data_tests:
+          - not_null
+      - name: line_number
+        description: Position of the line in the cart, from 1.
+        data_tests:
+          - not_null
+          - positive_value
+      - name: order_date_key
+        description: Key of dim_date (shop's local date).
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_date')
+                field: date_key
+      - name: store_key
+        description: Key of dim_store.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_store')
+                field: store_key
+      - name: customer_key
+        description: Key of dim_customer (pseudonym).
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_customer')
+                field: customer_key
+      - name: product_key
+        description: Key of dim_product; -1 when the product id is not in the crawl.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_product')
+                field: product_key
+      - name: location_key
+        description: Key of dim_location (customer's place by IP); -1 = unknown.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_location')
+                field: location_key
+      - name: device_key
+        description: Key of dim_device.
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('dim_device')
+                field: device_key
+      - name: order_date_local
+        description: Date of the order in the shop's time zone; partition column.
+        data_tests:
+          - not_null
+      - name: order_time_utc
+        description: Time of the order, UTC.
+      - name: order_time_local
+        description: Time of the order in the shop's time zone.
+      - name: order_hour_local
+        description: Hour of day (0-23) in the shop's time zone.
+      - name: order_qty
+        description: Quantity ordered. Above var qty_outlier_threshold (10) the line is flagged is_qty_outlier.
+        data_tests:
+          - not_null
+          - positive_value
+      - name: unit_price
+        description: >
+          Price of one unit in the store's currency, as shown at checkout. Taken as a unit
+          price, not a line total: of 127 lines with quantity above 1 that could be compared
+          with the same product and options at quantity 1, 89 matched the unit price
+          (decision log 3.2d D2). NULL when the price text could not be read.
+        data_tests:
+          - positive_value:
+              arguments:
+                allow_zero: true
+      - name: sales_amount
+        description: unit_price × order_qty in the store's currency (rounded to 2 decimals). Add up only within one currency.
+        data_tests:
+          - not_null:
+              config:
+                warn_if: ">0"
+                error_if: ">1"
+      - name: currency_code
+        description: ISO 4217 currency of unit_price and sales_amount.
+        data_tests:
+          - not_null
+      - name: sales_amount_eur
+        description: sales_amount in EUR at the ECB monthly average rate of the order's local month (rounded to 2 decimals); NULL when has_fx_rate is false. Adds up across shops.
+        data_tests:
+          - not_null:
+              config:
+                where: "has_fx_rate AND is_price_parsed"
+      - name: has_fx_rate
+        description: A rate exists for the currency and month; false for the 12 currencies the ECB does not publish.
+        data_tests:
+          - not_null
+      - name: is_first_order
+        description: The order is the customer's first in the data. Data starts 2020-04-01, so earlier buyers also count as first (left-censored).
+        data_tests:
+          - not_null
+      - name: is_qty_outlier
+        description: order_qty above var qty_outlier_threshold (10); leave out of revenue by default (decision log 3.2d D3).
+        data_tests:
+          - not_null
+      - name: is_price_parsed
+        description: The price text could be read as a number.
+        data_tests:
+          - not_null
+
   - name: dim_store
     description: >
       WHERE (shop): one row per store_id with production orders, plus Unknown (-1). The
@@ -311,3 +448,46 @@ unit_tests:
         - {order_id: "A", event_id: "e2", order_event_count: 2, store_key: 111, order_date_key: 20200502, order_hour_local: 0, customer_id: "u1", customer_type: "registered", customer_order_number: 1, ip_lookup_status: "ok", location_key: 2630553052410520800}
         - {order_id: "C", event_id: "e4", order_event_count: 1, store_key: 111, order_date_key: 20200503, order_hour_local: 10, customer_id: "d2", customer_type: "guest", customer_order_number: 1, ip_lookup_status: "not_found", location_key: -1}
         - {order_id: "D", event_id: "e5", order_event_count: 1, store_key: 111, order_date_key: 20200504, order_hour_local: 10, customer_id: "u1", customer_type: "registered", customer_order_number: 2, ip_lookup_status: "ok", location_key: 2630553052410520800}
+
+  - name: test_fact_sales_order_amounts
+    description: >
+      Amount = unit price × quantity; EUR uses the rate of the month of the shop's local date
+      (an order on 2020-03-31 local takes the March rate); a currency without a rate gives
+      NULL EUR and has_fx_rate false; quantity above 10 is flagged; the first order of a
+      customer is flagged; an unknown product gets -1. Full build (not incremental).
+    model: fact_sales_order
+    overrides:
+      macros:
+        is_incremental: false
+    given:
+      - input: ref('int_glamira__orders')
+        rows:
+          - {order_id: "A", event_id: "e1", store_key: 1, order_date_local: "2020-04-10", order_date_key: 20200410, customer_key: 7, device_key: 8, location_key: 9, customer_order_number: 1}
+          - {order_id: "B", event_id: "e2", store_key: 2, order_date_local: "2020-03-31", order_date_key: 20200331, customer_key: 7, device_key: 8, location_key: 9, customer_order_number: 2}
+          - {order_id: "C", event_id: "e3", store_key: 3, order_date_local: "2020-05-02", order_date_key: 20200502, customer_key: 6, device_key: 8, location_key: 9, customer_order_number: 1}
+      - input: ref('stg_glamira__order_lines')
+        rows:
+          - {event_id: "e1", line_number: 1, product_id: "100", order_qty: 2, unit_price: 100.50, is_price_parsed: true}
+          - {event_id: "e1", line_number: 2, product_id: "999", order_qty: 1, unit_price: 0, is_price_parsed: true}
+          - {event_id: "e2", line_number: 1, product_id: "100", order_qty: 12, unit_price: 100.00, is_price_parsed: true}
+          - {event_id: "e3", line_number: 1, product_id: "100", order_qty: 1, unit_price: 50000, is_price_parsed: true}
+          - {event_id: "e9", line_number: 1, product_id: "100", order_qty: 1, unit_price: 10, is_price_parsed: true}
+      - input: ref('dim_product')
+        rows:
+          - {product_key: 501, product_id: "100"}
+      - input: ref('dim_store')
+        rows:
+          - {store_key: 1, currency_code: "EUR"}
+          - {store_key: 2, currency_code: "USD"}
+          - {store_key: 3, currency_code: "CLP"}
+      - input: ref('fx_rates_monthly')
+        rows:
+          - {currency_code: "EUR", rate_month: "2020-04-01", units_per_eur: 1}
+          - {currency_code: "USD", rate_month: "2020-03-01", units_per_eur: 1.25}
+          - {currency_code: "USD", rate_month: "2020-04-01", units_per_eur: 2}
+    expect:
+      rows:
+        - {order_id: "A", line_number: 1, product_key: 501, sales_amount: 201.00, currency_code: "EUR", sales_amount_eur: 201.00, has_fx_rate: true, is_first_order: true, is_qty_outlier: false}
+        - {order_id: "A", line_number: 2, product_key: -1, sales_amount: 0, currency_code: "EUR", sales_amount_eur: 0, has_fx_rate: true, is_first_order: true, is_qty_outlier: false}
+        - {order_id: "B", line_number: 1, product_key: 501, sales_amount: 1200.00, currency_code: "USD", sales_amount_eur: 960.00, has_fx_rate: true, is_first_order: false, is_qty_outlier: true}
+        - {order_id: "C", line_number: 1, product_key: 501, sales_amount: 50000, currency_code: "CLP", sales_amount_eur: null, has_fx_rate: false, is_first_order: true, is_qty_outlier: false}
