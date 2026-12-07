@@ -9,20 +9,17 @@ This project ingests the Glamira dataset, restores it into MongoDB, profiles the
 - Network access to the Glamira sites if running the product-name crawler.
 
 ## Environment setup
-Export these variables before running scripts (adjust as needed):
+Authentication uses Application Default Credentials; no service account key files are used.
 ```bash
-export GCP_PROJECT_ID=$(gcloud config get-value project)
-export GCP_REGION=$(gcloud config get-value compute/region)
-export GCP_ZONE=$(gcloud config get-value compute/zone)
-export GCS_RAW_BUCKET="raw_glamira_data"
-export GCP_SERVICE_ACCOUNT_KEY="$PWD/credentials/de-k19-key.json"
-export MONGO_URI="mongodb://localhost:27017"
-export MONGO_DB="countly"
+gcloud auth application-default login
+cp config/env_variable.sh.example config/env_variable.sh
 ```
-Install dependencies:
+Edit `config/env_variable.sh` (git-ignored) for your project, region and bucket, then:
 ```bash
+source config/env_variable.sh
 poetry install
 ```
+The MongoDB password and the pseudonymization key are read from Secret Manager at runtime, never from a file or an environment variable.
 
 ## Procedure Steps
 1) **Validate config**  
@@ -42,8 +39,8 @@ poetry install
    ```bash
    bash scripts/5_mongodb_restore.sh
    ```
-   - Defaults: `gs://raw_glamira_data/glamira_ubl_oct2019_nov2019.tar.gz` → database `glamira`.
-   - Override via env vars: `GCS_URI`, `LOCAL_TAR`, `EXTRACT_DIR`, `MONGO_URI`, `MONGO_DB`.
+   - Run `source config/vm_env.sh` first. Defaults: `gs://${GCS_RAW_BUCKET}/glamira_ubl_oct2019_nov2019.tar.gz` → database `glamira`.
+   - Override via env vars: `GCS_URI`, `WORK_DIR`, `SRC_DB`, `WORKERS`, `EXPECTED_DOCS`.
 
 5) **Schema profiling / data dictionary**  
    ```bash
