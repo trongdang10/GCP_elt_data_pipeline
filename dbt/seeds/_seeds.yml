@@ -1,0 +1,116 @@
+version: 2
+
+# Reference data maintained by hand (decision log [3.2], Q4 / Q5).
+# Each row says where it comes from; change a file only together with a decision log entry.
+
+seeds:
+  - name: shop_domains
+    description: >
+      One row per Glamira shop domain suffix (the part after "glamira." in the host),
+      for the 58 suffixes that have production orders in 2020-04 / 2020-06.
+      Gives the shop's country, the currency its prices are in (ISO 4217, as in 2020)
+      and the time zone used for local order dates. A store_id takes the row of the
+      suffix that holds most of its production order lines.
+      Source: ISO 3166-1, ISO 4217, IANA time zone database; written by hand 2026-12-07.
+    config:
+      column_types:
+        tld: STRING
+        shop_country_code: STRING
+        shop_country_name: STRING
+        currency_code: STRING
+        time_zone: STRING
+        notes: STRING
+    columns:
+      - name: tld
+        description: Domain suffix after "glamira.", e.g. "de", "co.uk", "com.au".
+        data_tests:
+          - unique
+          - not_null
+      - name: shop_country_code
+        description: ISO 3166-1 alpha-2 code of the shop's country.
+        data_tests:
+          - not_null
+      - name: shop_country_name
+        description: English short name of the shop's country.
+        data_tests:
+          - not_null
+      - name: currency_code
+        description: ISO 4217 code of the shop's prices in 2020 (HRK for Croatia, not EUR).
+        data_tests:
+          - not_null
+      - name: time_zone
+        description: IANA time zone for local order dates; for countries with several zones, the zone of the main market (see notes).
+        data_tests:
+          - not_null
+      - name: notes
+        description: Assumptions behind the row, if any.
+
+  - name: currency_symbols
+    description: >
+      Currency symbols seen in checkout_success cart lines, normalized (all white space
+      and Unicode format marks removed), and the ISO 4217 codes each symbol may stand for.
+      Used only to check that the observed symbol of a store agrees with the currency of
+      its shop domain; "$", "kr" and "￥" stand for several currencies.
+    config:
+      column_types:
+        currency_symbol: STRING
+        currency_code: STRING
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination: ["currency_symbol", "currency_code"]
+    columns:
+      - name: currency_symbol
+        description: Normalized symbol as written in cart_products.currency.
+        data_tests:
+          - not_null
+      - name: currency_code
+        description: ISO 4217 code the symbol can mean.
+        data_tests:
+          - not_null
+
+  - name: fx_rates_monthly
+    description: >
+      Monthly average euro reference rates for April, May and June 2020, used to convert
+      order amounts to EUR (amount_eur = amount / units_per_eur). Source: ECB Data Portal,
+      series EXR.M.<currency>.EUR.SP00.A, retrieved 2026-12-07. AED and BOB are derived from
+      the USD rate and their fixed USD rates; EUR is 1. Currencies the ECB does not publish
+      (CLP, COP, CRC, DOP, GTQ, KWD, MDL, PEN, PYG, RSD, UYU, VND) have no row: their
+      amounts in EUR stay NULL (test fx_rates_cover_shop_currencies warns).
+    config:
+      column_types:
+        currency_code: STRING
+        rate_month: DATE
+        units_per_eur: NUMERIC
+        rate_source: STRING
+        retrieved_date: DATE
+    data_tests:
+      - unique_combination:
+          arguments:
+            combination: ["currency_code", "rate_month"]
+    columns:
+      - name: currency_code
+        description: ISO 4217 code.
+        data_tests:
+          - not_null
+      - name: rate_month
+        description: First day of the month the average belongs to.
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: ["2020-04-01", "2020-05-01", "2020-06-01"]
+                quote: true
+      - name: units_per_eur
+        description: Units of the currency for 1 EUR, monthly average (6 decimals).
+        data_tests:
+          - not_null
+          - positive_value
+      - name: rate_source
+        description: ECB series key, or how the rate was derived.
+        data_tests:
+          - not_null
+      - name: retrieved_date
+        description: Date the rates were downloaded.
+        data_tests:
+          - not_null

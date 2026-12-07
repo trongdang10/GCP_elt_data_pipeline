@@ -29,9 +29,22 @@ query-comment:
 # model goes to the target dataset (glamira_dbt_dev).
 models:
   glamira:
+    # Descriptions are written to BigQuery too, so they show in the console and Looker Studio.
+    +persist_docs:
+      relation: true
+      columns: true
     staging:
       +schema: glamira_staging
     core:
       +schema: glamira_core
     mart:
       +schema: glamira_mart
+
+# Hand-maintained reference data (shop domains, currency symbols, FX rates) sits with
+# the staging layer: it is input to the models, like a source.
+seeds:
+  glamira:
+    +schema: glamira_staging
+    +persist_docs:
+      relation: true
+      columns: true
