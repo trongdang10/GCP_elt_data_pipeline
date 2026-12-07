@@ -1,0 +1,12 @@
+[project]
+name = "glamira-dbt"
+version = "0.1.0"
+description = "dbt project for the Glamira ELT pipeline (BigQuery)"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "dbt-core>=1.11,<1.12",
+    "dbt-bigquery>=1.12,<1.13",
+]
+
+[tool.poetry]
+package-mode = false

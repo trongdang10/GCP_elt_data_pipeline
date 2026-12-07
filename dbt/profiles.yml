@@ -1,0 +1,24 @@
+# dbt connection profiles. No secrets: dbt runs as the service account
+# glamira-dbt through impersonation of your ADC login (decision log [3.1]).
+# Required environment (config/env_variable.sh): GCP_PROJECT_ID, DBT_SA.
+# Optional: DBT_MAX_BYTES_BILLED (bytes per query; default 30 GB).
+glamira:
+  target: dev
+  outputs:
+    dev: &bigquery_defaults
+      type: bigquery
+      method: oauth
+      impersonate_service_account: "{{ env_var('DBT_SA') }}"
+      project: "{{ env_var('GCP_PROJECT_ID') }}"
+      location: europe-west1
+      dataset: glamira_dbt_dev
+      threads: 4
+      priority: interactive
+      job_execution_timeout_seconds: 600
+      job_retries: 1
+      # A job that would bill more than this is rejected and not charged.
+      maximum_bytes_billed: "{{ env_var('DBT_MAX_BYTES_BILLED', '30000000000') | as_number }}"
+    prod:
+      <<: *bigquery_defaults
+      # Fallback for non-model nodes (e.g. seeds); every model must name its layer.
+      dataset: glamira_staging

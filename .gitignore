@@ -12,6 +12,8 @@ input/
 # Generated
 logs/
 .venv/
+dbt/target/
+dbt/dbt_packages/
 __pycache__/
 *.pyc
 

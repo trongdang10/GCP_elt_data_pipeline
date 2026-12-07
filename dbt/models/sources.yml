@@ -1,0 +1,16 @@
+version: 2
+
+sources:
+  - name: glamira_raw
+    schema: glamira_raw
+    description: >
+      Raw layer loaded from GCS export runs by the Cloud Function bq-gcs-loader
+      (decision log [2.4], [2.5]). Personal fields are pseudonymized (HMAC-SHA256).
+      Read-only for dbt: glamira-dbt has bigquery.dataViewer on this dataset only.
+    tables:
+      - name: summary
+        description: One row per tracking event (41,432,473 rows), clustered by collection.
+      - name: ip_locations
+        description: IP2Location lookup per pseudonymized IP.
+      - name: product_names
+        description: Product names crawled per product_id.

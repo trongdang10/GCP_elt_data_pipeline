@@ -20,3 +20,9 @@ export PIPELINE_SA="<pipeline-sa-name>@${GCP_PROJECT_ID}.iam.gserviceaccount.com
 # version (decision log [2.1] S5). Defaults in config/settings.py.
 # export PSEUDONYM_KEY_SECRET="pseudonym-hmac-key"
 # export PSEUDONYM_KEY_VERSION="1"
+
+# --- dbt (Phase 3, decision log [3.1]) ---
+# dbt impersonates this service account (no key file); read by dbt/profiles.yml.
+export DBT_SA="glamira-dbt@${GCP_PROJECT_ID}.iam.gserviceaccount.com"
+# Optional: max bytes billed per query (default 30 GB in dbt/profiles.yml).
+# export DBT_MAX_BYTES_BILLED="30000000000"

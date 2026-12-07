@@ -1,0 +1,37 @@
+# dbt project for the Glamira ELT pipeline (Phase 3). Decision log [3.1].
+name: glamira
+version: "1.0.0"
+config-version: 2
+profile: glamira
+
+# dbt-core is pinned to 1.11.x in dbt/pyproject.toml (decision log [3.1], 3.1a).
+require-dbt-version: [">=1.11.0", "<1.12.0"]
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+analysis-paths: ["analyses"]
+test-paths: ["tests"]
+seed-paths: ["seeds"]
+snapshot-paths: ["snapshots"]
+clean-targets: ["target", "dbt_packages"]
+
+flags:
+  # No usage telemetry leaves the machine (data minimisation).
+  send_anonymous_usage_stats: false
+
+# Each BigQuery job gets labels from dbt's query comment (node id, target, ...),
+# so bytes per model can be read from INFORMATION_SCHEMA.JOBS.
+query-comment:
+  job-label: true
+
+# A model's layer comes from its folder. Full dataset names, no implicit prefix:
+# in prod, macros/generate_schema_name.sql uses them as they are; in dev every
+# model goes to the target dataset (glamira_dbt_dev).
+models:
+  glamira:
+    staging:
+      +schema: glamira_staging
+    core:
+      +schema: glamira_core
+    mart:
+      +schema: glamira_mart
