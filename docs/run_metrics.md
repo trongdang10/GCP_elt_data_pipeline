@@ -61,6 +61,27 @@ Each rate is measured once on the configuration above and scaled to a round unit
 | Export with HMAC pseudonymization and gzip | 41.4 M documents in 2,568 s | about 1.7 h / 100 M documents per core; about 12.6 GiB gzip / 100 M events |
 | BigQuery load, JSON Lines gzip, declared schema | 41.4 M rows in 53.6 s, shared slots | about 2.2 min / 100 M rows; about 51 GiB logical / 100 M events |
 | Crawl at 2 requests/s | 27,306 requests for 19,185 products | about 2 h / 10,000 products |
+| Dashboard page view, cache cold | 12 queries: 120 MiB billed, about 9.8 MiB processed; same view from cache: 12 queries, 0 bytes | about 8,700 uncached page views per 1 TiB of on-demand queries |
 | Small BigQuery queries (dbt tests, dashboard charts) | dashboard: 405 MiB processed, 4,480 MiB billed; dbt production build: 1,033 MiB processed, 2,316 MiB billed | at least 10 MiB billed per table in each query: about 10 MiB per uncached chart; below about 10 MiB per table, the number of queries sets the cost, not the data size |
 
 Where time went: the restore was limited by the disk, profiling and export by a single CPU core, the crawl by the self-imposed rate limit, and the upload by the home connection. A faster machine would have shortened only the CPU-bound steps, and only if the code ran in parallel.
+
+## Query cost and optimization (Phase 3)
+
+Measured before changing anything, from BigQuery job metadata labelled by dbt (`node_id`) and by Looker Studio (`requestor`).
+
+| Where the bytes of one production build go | Jobs | Billed | Processed |
+|---|---|---|---|
+| Data tests | 143 | 1,650 MiB (71%) | 493 MiB |
+| Models | 15 | 666 MiB (29%) | 540 MiB |
+| of which `int_glamira__orders` (joins every located IP to find 25,721 orders) | 1 | 356 MiB | 356 MiB |
+| of which the mart (7 tables, each billed at least 10 MiB) | 1 | 70 MiB | 8.5 MiB |
+| Unit tests, reference tables | 11 | 0 | 0 |
+
+Findings:
+
+- At this size the **number of queries**, not the amount of data, sets the cost: every table in a query is billed at least 10 MiB. Tests read on average less than that, so turning the staging views into tables would not lower the bill; it was measured and left out.
+- Optimizations that matter at this size do not change any model: build only what changed (`dbt build --select state:modified+ --defer --state <production manifest>`), and serve dashboards from cache (a cached page view costs 0 bytes).
+- Rejected: merging tests into fewer queries (one failure would hide another), Looker Studio extracted data (viewers would see data through the owner's access, against ADR-23), clustering the raw IP table (the raw layer stays as loaded).
+- Not measured: billing for the project was switched off before the state-based build and the thread-count comparison could run. They stay described, not measured.
+
