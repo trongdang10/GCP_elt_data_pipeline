@@ -27,6 +27,10 @@ Environment: Google Cloud `europe-west1`; VM `e2-standard-8` (8 vCPU, 32 GB) wit
 | Comparison of first and second export | 41.4 M rows on each side | 1,522 of 1,539 cells equal; all 17 differences in `option` | 162 s local scan (8 workers) + 1.9 s in BigQuery | — |
 | Secret scan before publication (`gitleaks`) | 28 commits | 0 leaks | 134 ms | no scan |
 | VM decommission | VM, 150 GB disk | 0 instances, 0 disks | 55 s | VM kept without checks |
+| dbt production build (3 reference tables, 4 views, 8 core tables, 1 mart, 147 tests) | raw layer; 26,079 checkout events, 35,065 order lines | 25,721 orders, 34,570 order lines; 158 pass, 5 expected warnings, 0 errors; production equals dev, 0 rows different | 59.2 s; 2,316 MiB billed for 1,033 MiB processed | not measured |
+| Fact table, full build against incremental run | 25,721 orders | incremental result equals the full build, 0 rows different; a second run changes nothing | full model 5.1 s, 50 MiB billed; incremental 8.0 s, 90 MiB billed | — |
+| Mart build | fact + 6 dimensions | 34,570 rows, 40 columns; 32 cities, 62 regions, 16 device combinations keep their names | 4.9 s; 70 MiB billed for 8.5 MiB processed | — |
+| Dashboard build in Looker Studio (one day) | mart, 34,570 rows | one page, 6 KPIs equal to SQL; revenue 13.41 M€ | 645 queries, 196 from cache; 4,480 MiB billed for 405 MiB processed | 42.87 M total with a one-day peak of 10.2 M (one outlier line; currencies most likely mixed) |
 
 ## Cost
 
@@ -57,5 +61,6 @@ Each rate is measured once on the configuration above and scaled to a round unit
 | Export with HMAC pseudonymization and gzip | 41.4 M documents in 2,568 s | about 1.7 h / 100 M documents per core; about 12.6 GiB gzip / 100 M events |
 | BigQuery load, JSON Lines gzip, declared schema | 41.4 M rows in 53.6 s, shared slots | about 2.2 min / 100 M rows; about 51 GiB logical / 100 M events |
 | Crawl at 2 requests/s | 27,306 requests for 19,185 products | about 2 h / 10,000 products |
+| Small BigQuery queries (dbt tests, dashboard charts) | dashboard: 405 MiB processed, 4,480 MiB billed; dbt production build: 1,033 MiB processed, 2,316 MiB billed | at least 10 MiB billed per table in each query: about 10 MiB per uncached chart; below about 10 MiB per table, the number of queries sets the cost, not the data size |
 
 Where time went: the restore was limited by the disk, profiling and export by a single CPU core, the crawl by the self-imposed rate limit, and the upload by the home connection. A faster machine would have shortened only the CPU-bound steps, and only if the code ran in parallel.

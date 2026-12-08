@@ -1,11 +1,17 @@
 # Glamira Data Pipeline
 
-This project restores the Glamira tracking dataset into MongoDB on a private GCP VM, profiles it, enriches IPs with locations, builds product URLs and crawls product names (Phase 1), then exports the data pseudonymized to Cloud Storage and loads it into a BigQuery raw layer, automatically through a Cloud Function, with profiling and reconciliation checks (Phase 2). Below are the prerequisites, setup, and the commands for each stage.
+This project restores the Glamira tracking dataset into MongoDB on a private GCP VM, profiles it, enriches IPs with locations, builds product URLs and crawls product names (Phase 1), then exports the data pseudonymized to Cloud Storage and loads it into a BigQuery raw layer, automatically through a Cloud Function, with profiling and reconciliation checks (Phase 2). dbt then builds a tested star schema and a de-identified mart, which a Looker Studio dashboard reads (Phase 3). Below are the prerequisites, setup, and the commands for each stage.
+
+![Glamira ELT pipeline on Google Cloud](docs/diagrams/architecture.png)
 
 ## Documentation
+- [docs/architecture.md](docs/architecture.md) — data flow, automated load sequence and security boundaries (diagrams).
 - [docs/architecture_decisions.md](docs/architecture_decisions.md) — timeline and the main design decisions with their alternatives and trade-offs.
 - [docs/run_metrics.md](docs/run_metrics.md) — measured durations, sizes, costs and unit rates.
 - [docs/data_dictionary.md](docs/data_dictionary.md) — every field in MongoDB and the BigQuery raw layer, data quality findings and data rules.
+- [docs/data_model.md](docs/data_model.md) — star schema, how the dbt layers are built, and the mart for dashboards.
+- [docs/user_guide.md](docs/user_guide.md) — for dashboard readers: metric definitions, known limitations, access.
+- [docs/Glamira_Sales_Dashboard.pdf](docs/Glamira_Sales_Dashboard.pdf) — the Looker Studio dashboard as a PDF.
 
 This project was built with an AI assistant (Claude), which proposed options and drafted code and documentation; every decision was made, run and checked by the project owner.
 
@@ -14,6 +20,7 @@ This project was built with an AI assistant (Claude), which proposed options and
 - On the VM: MongoDB 8.0 and its tools (`mongorestore`, `mongosh`), installed by step 3.
 - IP2Location DB3 BIN file (licensed, not in the repository) at `input/IP-COUNTRY-REGION-CITY.BIN`, or pass `--bin-path`.
 - Network access to the Glamira shops if running the product-name crawler.
+- For Phase 3: Python 3.12 or 3.13 for the separate dbt project in `dbt/` (dbt-core 1.11, dbt-bigquery 1.12), and a Google account for Looker Studio.
 
 ## Environment setup
 Authentication uses Application Default Credentials; no service account key files are used.
@@ -136,6 +143,26 @@ Scripts that read MongoDB run on the VM (MongoDB listens on `127.0.0.1` only) af
    ```
    Run summaries and the rows written: `output/2.6b_bigquery_profile/<run_id>/`.
 
+13) **dbt: staging, core and mart** (on the Mac; dbt runs as the service account `glamira-dbt`, no key file)  
+   One-time setup (project owner): a service account `glamira-dbt` with `roles/bigquery.jobUser` on the project, `roles/bigquery.dataViewer` on `glamira_raw` and `roles/bigquery.dataEditor` on four datasets in `GCP_REGION`: `glamira_dbt_dev` (default table expiration 7 days), `glamira_staging`, `glamira_core`, `glamira_mart`. Your own account needs `roles/iam.serviceAccountTokenCreator` on that service account only. Set `DBT_SA` in `config/env_variable.sh` (see the example file).  
+   dbt is a separate Poetry project with its own lock file (hash-checked, wheels only). From the repository root, with no other virtual environment active:
+   ```bash
+   cd dbt
+   poetry install
+   source ../config/env_variable.sh
+   .venv/bin/dbt debug
+   .venv/bin/dbt build
+   .venv/bin/dbt build --target prod
+   ```
+   `dbt build` loads the three reference tables in `seeds/` (shop domains, currency symbols, ECB monthly rates), builds every model and runs every test in dependency order; a failing test skips the models after it. The default target `dev` writes everything to `glamira_dbt_dev`; `--target prod` writes `staging/` models to `glamira_staging`, `core/` to `glamira_core` and `mart/` to `glamira_mart`. Each query is refused above 30 GB billed (`DBT_MAX_BYTES_BILLED` changes it). Five warnings are expected and list known data issues (quantity outliers, unit prices above 50,000 €, currencies without an ECB rate, one unreadable price). `fact_sales_order` is incremental by day; after changing a threshold in `dbt_project.yml` (`vars`), a reference table or a macro, rebuild it in full:
+   ```bash
+   .venv/bin/dbt build --select fact_sales_order+ --full-refresh --target prod
+   ```
+   Model and column descriptions are written to BigQuery as well. `dbt docs generate` followed by `dbt docs serve` shows them with the lineage graph in a local browser ([screenshot](docs/diagrams/dbt_lineage.png)).
+
+14) **Looker Studio dashboard** (in the browser)  
+   Add a BigQuery data source on the table `glamira_mart.mart_sales_order_line` (no custom query), with **Data credentials: Viewer**, data freshness 12 hours, and field editing in reports, community visualisations and native functions turned off; define the metrics there once (orders = `SUM(order_count)`, revenue = `SUM(revenue_eur)`; definitions in [docs/user_guide.md](docs/user_guide.md)). A viewer needs `roles/bigquery.dataViewer` on `glamira_mart` and `roles/bigquery.jobUser` in the project; never grant project-level Viewer, which also opens the other datasets.
+
 ## Outputs
 Defaults of each script (`--output-dir` changes them). Files copied back from the VM are kept in one folder per step, named `<step>_<name>` (for example `output/1.9b_product_urls/`). `logs/` and `output/` are git-ignored.
 - `output/schema_profile_<mode>.csv`, `output/schema_fields_<mode>.txt`, `output/aggregation_profile_<mode>.json` — schema profiling (step 5).
@@ -146,3 +173,4 @@ Defaults of each script (`--output-dir` changes them). Files copied back from th
 - `output/2.4_bigquery_load/<run_id>/` — load summaries (step 10).
 - `output/2.6b_bigquery_profile/<run_id>/` — profile run summaries and rows (step 12).
 - `logs/<script>.log` — one log per script (for example `export_to_gcs.log`, `load_to_bigquery.log`); no personal data.
+- BigQuery datasets `glamira_staging`, `glamira_core`, `glamira_mart` (step 13); dbt's own files in `dbt/target/` and `dbt/logs/` (git-ignored; the log holds the SQL that ran).

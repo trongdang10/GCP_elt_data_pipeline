@@ -1,12 +1,12 @@
 # Architecture decisions
 
-Glamira ELT pipeline on Google Cloud: raw tracking events → MongoDB on a VM → pseudonymized export to Cloud Storage → BigQuery raw layer, loaded automatically by a Cloud Function. dbt models and Looker Studio dashboards follow in Phase 3.
+Glamira ELT pipeline on Google Cloud: raw tracking events → MongoDB on a VM → pseudonymized export to Cloud Storage → BigQuery raw layer, loaded automatically by a Cloud Function → dbt star schema and a de-identified mart → Looker Studio dashboard. The data flow and security boundaries are drawn in [architecture.md](architecture.md).
 
 This project is a rebuild. The first build (November to December 2025) worked, but it ran with an Owner service account, a public VM, plain-text personal data in every copy, and no unit tests. The rebuild (from November 2026) goes through the same steps with security, data governance and measured results first. Where a number from the first build helps, it is shown next to the new one.
 
 The work was done with an AI assistant (Claude), which proposed options and drafted code and text. Every decision below was made, run and checked by the project owner.
 
-How to read this file: the timeline gives every step in one line; the decision records (ADR-01 to ADR-18) cover the decisions with real alternatives and trade-offs. Measurements are in [run_metrics.md](run_metrics.md); field-level documentation is in [data_dictionary.md](data_dictionary.md).
+How to read this file: the timeline gives every step in one line; the decision records (ADR-01 to ADR-23) cover the decisions with real alternatives and trade-offs. Measurements are in [run_metrics.md](run_metrics.md); field-level documentation is in [data_dictionary.md](data_dictionary.md).
 
 ## Timeline
 
@@ -31,6 +31,12 @@ How to read this file: the timeline gives every step in one line; the decision r
 | 2 | Data rules | Test traffic flagged, production-only facts, retention rules (ADR-15, ADR-16) |
 | 2 | Publication | Public repository after a secret scan of the full history (ADR-17) |
 | 2 | Decommission | VM, disk, VM identity, MongoDB secrets and SSH rule deleted after evidence was copied (ADR-18) |
+| 3 | dbt setup | dbt runs as its own service account through impersonation; the raw layer is read-only to it (ADR-19) |
+| 3 | Staging and core | 4 staging views; star schema with `fact_sales_order` at order-line grain and 6 dimensions: 25,721 orders, 34,570 lines (ADR-20) |
+| 3 | Currency and outliers | Euro amounts at ECB monthly rates; 15 order lines flagged as quantity outliers, worth 25.7% of revenue if counted (ADR-21) |
+| 3 | Mart | One de-identified table for dashboards, column list enforced by a contract (ADR-22) |
+| 3 | Tests | 143 data tests and 4 unit tests; production build: 158 pass, 5 expected warnings, 0 errors |
+| 3 | Dashboard | Looker Studio one-page sales overview on the mart, with each viewer's credentials; KPIs equal the SQL results (ADR-23) |
 
 ## Decision records
 
@@ -177,3 +183,43 @@ How to read this file: the timeline gives every step in one line; the decision r
 - **Decision:** list every file on the VM, copy the logs missing locally (never the raw IP file), then delete the VM with its disk, remove the VM identity's bucket bindings, delete the identity, both MongoDB secrets and the SSH firewall rule.
 - **Consequences:** no orphaned identity or credential remains. Rebuilding MongoDB takes about 12 minutes from the source dump plus recreating the identity and secrets with the existing scripts.
 - **Evidence:** 42 of 49 files already local, 5 logs copied, 0 instances, 0 disks, 0 deleted members left in IAM policies.
+
+### ADR-19: dbt runs as its own service account, through impersonation
+
+- **Context:** dbt needs to create tables, while the raw layer must stay untouched, and the project uses no service account keys (ADR-01). The owner account has full rights on the project.
+- **Options:** run dbt with the owner's login; impersonate a dedicated service account with dataset-level roles; a key file. Install dbt in the main Poetry project, in a separate Poetry project, or as a global tool.
+- **Decision:** a service account `glamira-dbt` with `bigquery.jobUser` on the project, read-only on `glamira_raw`, and write access only on the four dbt datasets; the owner holds the token-creator role on that one account only, not project-wide. dbt lives in its own Poetry project in `dbt/` with hash-checked, wheel-only installs, pinned to dbt-core 1.11 because 1.12 requires a package published only as source. A `dev` target writes to `glamira_dbt_dev` (tables expire after 7 days); `prod` writes to `glamira_staging`, `glamira_core` and `glamira_mart` and runs only with `--target prod`. Every query has a 30 GB billing limit; usage telemetry is off.
+- **Consequences:** a wrong model or schema setting cannot overwrite raw data, because IAM refuses it, not because someone is careful. Audit logs name dbt separately from the owner. Dev and prod share one service account; a production team would separate them by project and let only CI run prod.
+- **Evidence:** negative tests: creating a table in `glamira_raw` and reading `glamira_audit` were denied, a query over the billing limit was rejected before running (0 bytes billed), a model outside the layer folders failed to compile for prod.
+
+### ADR-20: Star schema at order-line grain, one definition of an order
+
+- **Context:** 26,079 checkout events hold 26,031 order ids: some checkouts were sent more than once, and some ids were reused on development sites. The event's local time field disagrees with the timestamp in two different ways within one shop; prices use five different separator styles; currencies are symbols, not ISO codes.
+- **Options:** grain of one order, one order line, or both. For repeated checkouts: keep the earliest event, the latest, or all. For customers: the account if logged in, otherwise the device; link devices across all 41 M events; or no customer dimension.
+- **Decision:** `fact_sales_order` with one row per order line, six dimensions (date, shop, customer, customer location, device, product) with fingerprint keys and an unknown member `-1`. The order rule (production shops only, earliest event per order id) lives in one model, `int_glamira__orders`. Customer = account, otherwise device, without linking devices (less profiling of people). Times in the shop's local time zone from a reference table; one price parser for every separator style. Anything unusual is flagged, not deleted, and its size is measured. The fact table is incremental by day with a 3-day look-back, to practise the production pattern.
+- **Consequences:** guests who change device count as several customers, so the share of returning customers is too low. 1,649 orders (6.4%) fall on a different day in local time than in UTC. At this size, the incremental run bills more than a full rebuild (90 MiB against 50 MiB), because BigQuery bills at least 10 MiB per table in each statement and the source tables are not partitioned.
+- **Evidence:** 35,064 of 35,064 non-empty prices parsed; row and amount reconciliation from staging to fact; an incremental run equals a full rebuild with 0 rows different, and a second run changes nothing. Each test set was checked by planting bugs: every planted bug was caught (for example 4 of 4 for the order rule).
+
+### ADR-21: Revenue in euro, quantity outliers flagged instead of deleted
+
+- **Context:** orders come in 41 currencies. One order line with a quantity above 100 would be 24.8% of euro revenue on its own. The ECB publishes no rate for 12 of the currencies.
+- **Options:** keep local currencies only, convert at monthly ECB averages, or at daily rates. For implausible quantities: keep them, delete them, flag them, or change the quantity to 1.
+- **Decision:** monthly ECB average rates for March to June 2020, by the order's local month, kept as a reference table with its source. No rate means no euro amount and a flag (376 orders, 1.5%), never a guessed rate. Lines with a quantity above 10 are flagged (15 lines); the mart's revenue and units leave them out and show the excluded amounts in their own columns; a warning test reports them on every build.
+- **Consequences:** revenue is 13.41 M€ instead of 18.04 M€. The first build's dashboard showed 42.87 M with a one-day peak of 10.2 M; that peak is the outlier line, and the total is larger than any euro sum, so it most likely added up different currencies. Five lines with a unit price above 50,000 € are not proven errors and stay, so three days still show peaks.
+- **Evidence:** the April rates downloaded again matched the reference table 26 of 26; warning tests list the 15 outlier lines, the 5 high prices and the currencies without a rate.
+
+### ADR-22: A de-identified mart for dashboards
+
+- **Context:** Looker Studio reads rows, and a row of a sales table can point to one person: 3,786 of 6,472 customer cities have a single order.
+- **Options:** one wide table at order-line grain, or one pre-aggregated table per chart, or both. Count orders with the pseudonymous order id, or with counters that add up.
+- **Decision:** one wide table, `mart_sales_order_line`, with no order, customer or line identifiers and no keys. Orders and new customers are counted with counters (1 on the first line of an order, else 0). Regions, cities and device combinations with fewer than 100 orders become "Other"; time is kept to the hour. A dbt contract fixes the column list, tests reject identifier-like column names and e-mail or IPv4 values, and the table is labelled `deidentified`.
+- **Consequences:** de-identified is not anonymous: a rare product on a given day and hour can still point to one order, so the mart serves a private dashboard only; a public version would need pre-aggregated tables. Distinct customers per period and "orders containing product X" cannot be counted. Countries are kept as they are (87, many small), and the 100-order threshold is computed over the whole period, so narrow filters can still show small groups.
+- **Evidence:** adding `order_id` to the model was blocked at build by the contract; planted e-mail and IPv4 values were caught; 32 cities, 62 regions and 16 device combinations keep their names.
+
+### ADR-23: Looker Studio on the mart, with the viewer's credentials
+
+- **Context:** the assignment asks for Looker; Looker needs an enterprise licence, Looker Studio is free. A Looker Studio data source queries BigQuery either with its owner's credentials, with each viewer's own, or with a service account.
+- **Options:** Looker or Looker Studio; owner's, viewer's or service account credentials; a private or a public dashboard; a project-wide daily query quota as a cost ceiling.
+- **Decision:** Looker Studio, with Looker's "explores" replaced by one shared data source in which every metric is defined once (field editing in reports, native SQL functions and community visualisations turned off). The data source reads only the mart, with viewer's credentials, so nobody sees more through the dashboard than their own account may read. The dashboard stays private; a public version was dropped and the dashboard is published as a PDF.
+- **Consequences:** every viewer needs read access to `glamira_mart` and permission to run jobs. The daily query quota did not work as a ceiling: a project override blocked every Looker Studio query at 30, 50 and 100 GiB per day, while command-line queries with the same identity went through, so it was removed; budget alerts and dbt's per-query limit remain. Viewer's credentials were not tested with a second account.
+- **Evidence:** Looker Studio jobs run under the viewer's identity and are labelled per report; the KPIs equal the SQL results (25,721 orders, 13.41 M€, AOV 529.08 €). Building the dashboard ran 645 queries in one day, 196 from cache, billed 4,480 MiB for 405 MiB processed, because each query is billed at least 10 MiB.

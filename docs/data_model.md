@@ -124,6 +124,10 @@ Conventions used in every table:
 
 ## How the tables are built
 
+The lineage graph from `dbt docs` shows every source, reference table, model and test with its dependencies:
+
+![dbt lineage graph](diagrams/dbt_lineage.png)
+
 ```mermaid
 flowchart LR
     subgraph raw["glamira_raw"]
