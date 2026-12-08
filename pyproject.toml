@@ -31,6 +31,9 @@ functions-framework = { version = "^3.8", python = ">=3.12,<4" }  # it declares 
 google-cloud-bigquery = "^3.38.0"
 google-cloud-storage = "^3.6.0"
 
+[tool.poetry.group.docs.dependencies]
+diagrams = {version = "^0.25.1", python = ">=3.12,<4"}
+
 [build-system]
 requires = ["poetry-core>=2.0.0,<3.0.0"]
 build-backend = "poetry.core.masonry.api"
