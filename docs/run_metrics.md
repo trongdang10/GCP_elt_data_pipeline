@@ -38,10 +38,14 @@ Actual cost from the billing export, billed in VND and fully covered by free-tri
 
 | Period | Cost | Main items |
 |---|---|---|
-| Phase 1 (usage 2026-11-29 to 2026-12-05) | 101,671 ₫ (about 3.9 USD) | Compute Engine 100,060 ₫ (VM time and disk; the disk is billed even while the VM is stopped), networking 1,207 ₫, Cloud Storage 404 ₫ |
-| Phase 2 (usage from 2026-12-06, billing data up to 2026-12-07 07:20 UTC) | 22,399 ₫ (about 0.87 USD) | Compute Engine 21,826 ₫, networking 455 ₫, Cloud Storage 85 ₫, Cloud Run Functions 33 ₫; BigQuery 0 ₫ (70.81 GiB of queries inside the monthly free tier). The last VM start (decommission check) is not in the data yet |
+| Phase 1 (usage 2026-11-29 to 2026-12-05) | 101,672 ₫ (about 3.9 USD) | Compute Engine 100,060 ₫ (VM time and disk; the disk is billed even while the VM is stopped), networking 1,207 ₫, Cloud Storage 404 ₫ |
+| Phase 2 (usage 2026-12-06 to 2026-12-07, when the VM and its disk were deleted) | 28,154 ₫ (about 1.1 USD) | Compute Engine 27,328 ₫ (disk until deletion and the last VM start for the decommission check), networking 533 ₫, Cloud Storage 260 ₫, Cloud Run Functions 33 ₫; BigQuery 0 ₫ |
+| Phase 3 (usage 2026-12-07 to 2026-12-08) | 0 ₫ | BigQuery, Cloud Logging, Secret Manager and Artifact Registry 0 ₫: December queries (108 GiB in the billing data) stay inside the 1 TiB monthly free tier, and storage shows 0 ₫. The bucket storage kept from Phase 1 and 2 is in the Phase 2 row |
+| **Total** | **129,826 ₫ (about 5.0 USD)** | all covered by free-trial credits, 0 ₫ paid |
 
-Two observations: while the VM is stopped most of the time, the disk is the largest cost, so deleting the VM at the end of the phase stops the main recurring charge; and BigQuery queries were dry-run first to check the bytes they would scan, which kept them inside the free tier.
+The billing data covers usage up to 2026-12-08 03:00 UTC; the last hours of Phase 3 are not in it. Billing was disabled after Phase 3, so no further charges accrue; the project's BigQuery data stays readable (sandbox mode) but cannot be rebuilt until billing is enabled again.
+
+Three observations: while the VM is stopped most of the time, the disk is the largest cost, so deleting the VM at the end of the phase stops the main recurring charge; BigQuery queries were dry-run first to check the bytes they would scan, which kept them inside the free tier; and the dbt and dashboard work of Phase 3 cost nothing at this data size, because the charge that matters (bytes billed) stayed far below the free tier (see "Query cost and optimization" below).
 
 ## Unit rates
 
